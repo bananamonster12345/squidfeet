@@ -1,0 +1,64 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+concurrency: { group: "ci-${{ github.ref }}", cancel-in-progress: true }
+
+jobs:
+  server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17.12-alpine
+        env: { POSTGRES_PASSWORD: postgres }
+        ports: ["55432:5432"]
+        options: --health-cmd "pg_isready -h 127.0.0.1" --health-interval 2s --health-retries 30
+    env:
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:55432/postgres
+      CARGO_DENY: cargo-deny-0.22.3-x86_64-unknown-linux-musl
+      CARGO_DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: rustup toolchain install # The version is in rust-toolchain.toml.
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+      - name: Licences, known vulnerabilities and sources
+        run: |
+          curl -sSfL "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/$CARGO_DENY.tar.gz" -o "$RUNNER_TEMP/deny.tar.gz"
+          echo "$CARGO_DENY_SHA256  $RUNNER_TEMP/deny.tar.gz" | sha256sum --check
+          tar xzf "$RUNNER_TEMP/deny.tar.gz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/$CARGO_DENY/cargo-deny" --locked check
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npm run licences
+      - run: npm audit --audit-level=high
+      - run: npm run typecheck
+      - run: npm test
+
+  acceptance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium-headless-shell
+      - run: scripts/acceptance.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with: { name: test-results, path: test-results, if-no-files-found: ignore }

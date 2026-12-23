@@ -1,6 +1,6 @@
 # ADR 0002. PostgreSQL for state and queue, no Redis
 
-Status: accepted, 2026-12-23
+Status: accepted, 2026-12-23. Amended by [ADR 0011](0011-rust-server.md): our own job table replaces pg-boss, which is a JavaScript library.
 
 **Decision.** Use pg-boss inside our own transactions. Our tables are the truth, and jobs are wake-up signals behind a small `Queue` interface.
 

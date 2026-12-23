@@ -1,0 +1,16 @@
+{
+  "allowed": ["MIT", "Apache-2.0", "ISC", "BSD-2-Clause", "BSD-3-Clause", "0BSD", "Unlicense", "BlueOak-1.0.0", "CC0-1.0"],
+  "allowedForBuildToolsOnly": ["MPL-2.0"],
+  "exceptions": [
+    {
+      "package": "@fontsource/ibm-plex-sans",
+      "licence": "OFL-1.1",
+      "reason": "Font files, not code. The Open Font License allows bundling with software. The font may not be sold on its own, and the licence text is included in THIRD_PARTY_NOTICES_WEB. Reviewed 2026-12-23."
+    },
+    {
+      "package": "@fontsource/ibm-plex-mono",
+      "licence": "OFL-1.1",
+      "reason": "Same as ibm-plex-sans. Reviewed 2026-12-23."
+    }
+  ]
+}

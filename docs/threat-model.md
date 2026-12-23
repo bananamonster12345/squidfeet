@@ -35,7 +35,7 @@ Status: accepted, 2026-12-23. Method: assets, trust boundaries, then threats wit
 |---|---|---|---|---|
 | T1 | Malicious connector steals credentials | Broker injects secrets. Host allow-list. Runner has no secrets | Hostile test connector tries environment, disk, database and other hosts | 3, 4 |
 | T2 | SSRF to local services such as Docker, Ollama or router pages | Check literal IPs and resolved addresses, re-check redirects, egress proxy as the second layer | Address table from experiment C, plus rebinding and redirects | 3 |
-| T3 | Expression escape to code execution | JSONata only, limits, no JavaScript evaluation | Prototype and constructor payloads, slow expressions | 2 |
+| T3 | Expression escape to code execution | A restricted expression language, limits, no JavaScript evaluation | Prototype and constructor payloads, slow expressions | 2 |
 | T4 | Prompt injection in a job advert or email | Fixed graph, schema-checked output, no tools in AI steps, provenance on approvals | A corpus of injection attempts. Assert that no new action appears | 6, 7 |
 | T5 | Duplicate submission after a crash | Effect classes, `uncertain` state, unique key per job and candidate | Kill the worker at each point around the action | 2, 7 |
 | T6 | Approval changed after viewing | Approval stores the content hash | Modify after approval and expect refusal | 2, 7 |
@@ -43,7 +43,7 @@ Status: accepted, 2026-12-23. Method: assets, trust boundaries, then threats wit
 | T8 | Ciphertext swapped between records | Credential ID and owner bound as authenticated data | Swap rows and expect decryption to fail | 3 |
 | T9 | Secret leaks through traces | Redaction before writing, including encoded forms | Canary secrets placed in headers, bodies, URLs and errors | 3, 4 |
 | T10 | Forged or replayed webhook | HMAC, constant-time compare, timestamp window, nonce | Replay, altered body, old timestamp | 3 |
-| T11 | Another website drives the local app (CSRF, DNS rebinding) | Strict Host and Origin checks, SameSite cookies | `apps/api/test/system.test.ts` | 1 |
+| T11 | Another website drives the local app (CSRF, DNS rebinding) | Strict Host and Origin checks, SameSite cookies | `crates/server/tests/api.rs` | 1 |
 | T12 | Hostile PDF or DOCX | Parse in the runner with size, time and memory limits | Zip bomb, malformed files | 5 |
 | T13 | Poisoned dependency | Lockfile, install scripts off, pinned versions, scan | CI check | 1 |
 | T14 | Audit log edited | Hash chain, exported head | Edit a row and expect verification to fail | 4 |

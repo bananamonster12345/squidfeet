@@ -1,0 +1,81 @@
+name: squidfeet
+
+x-postgres-image: &postgres postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+
+x-db-tools: &db-tools
+  image: *postgres
+  profiles: [tools]
+  depends_on:
+    db: { condition: service_healthy }
+  environment:
+    PGHOST: db
+    PGUSER: squidfeet
+  volumes:
+    - ./deploy/db-tools.sh:/db-tools.sh:ro
+    - ${BACKUP_DIR:-./backups}:/backups
+    - secrets:/run/squidfeet:ro
+
+services:
+  # Creates a random database password on the first start.
+  init:
+    image: *postgres
+    entrypoint: [sh, -c]
+    command:
+      - |
+        [ -s /run/squidfeet/db-password ] && exit 0
+        umask 077
+        head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > /run/squidfeet/new
+        # Readable by the unprivileged users of the two containers that mount this volume.
+        chmod 444 /run/squidfeet/new && mv /run/squidfeet/new /run/squidfeet/db-password
+    network_mode: none
+    volumes: [secrets:/run/squidfeet]
+
+  db:
+    image: *postgres
+    restart: unless-stopped
+    depends_on:
+      init: { condition: service_completed_successfully }
+    environment:
+      POSTGRES_USER: squidfeet
+      POSTGRES_DB: squidfeet
+      POSTGRES_PASSWORD_FILE: /run/squidfeet/db-password
+    volumes:
+      - data:/var/lib/postgresql/data
+      - secrets:/run/squidfeet:ro
+    healthcheck:
+      # Over TCP, because the temporary server used for first-time setup listens on the socket only.
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, squidfeet]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+      start_interval: 1s
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      DATABASE_HOST: db
+      DATABASE_PASSWORD_FILE: /run/squidfeet/db-password
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:${PORT:-8600}}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    ports:
+      - ${BIND_ADDRESS:-127.0.0.1}:${PORT:-8600}:8600
+    volumes: [secrets:/run/squidfeet:ro]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+  backup:
+    <<: *db-tools
+    entrypoint: [sh, /db-tools.sh, backup]
+
+  restore:
+    <<: *db-tools
+    entrypoint: [sh, /db-tools.sh, restore]
+
+volumes:
+  data:
+  secrets:

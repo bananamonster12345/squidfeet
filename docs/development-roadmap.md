@@ -47,7 +47,7 @@ Complete. The build decision was approved on 2026-12-23.
 ## Phase 4. Observability and security
 - **Objective:** debugging and control at SIEM quality.
 - **Architecture change:** isolated `runner`, audit chain.
-- **Tasks:** timeline, search, failure view, run comparison; audit page; roles; retention; runner container; code node; TypeScript SDK; Activepieces adapter with a few pieces.
+- **Tasks:** timeline, search, failure view, run comparison; audit page; roles; retention; runner container; code node; connector SDK; Activepieces adapter with a few pieces, in a Node.js runner.
 - **Depends on:** Phase 3.
 - **Accept when:** a hostile test connector fails every attempt in T1; an edited audit row is detected; a failed run can be found by error text.
 - **Tests:** hostile connector suite, permission matrix, retention.

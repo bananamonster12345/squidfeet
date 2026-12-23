@@ -1,0 +1,21 @@
+{
+  "name": "squidfeet",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": { "node": ">=22.18" },
+  "workspaces": ["web"],
+  "scripts": {
+    "dev": "npm run dev -w @squidfeet/web",
+    "build": "npm run build -w @squidfeet/web",
+    "typecheck": "npm run typecheck -w @squidfeet/web",
+    "test": "node --test scripts/*.test.mjs",
+    "test:e2e": "playwright test -c e2e/playwright.config.ts",
+    "licences": "node scripts/check-licences.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "typescript": "7.1.2"
+  }
+}
