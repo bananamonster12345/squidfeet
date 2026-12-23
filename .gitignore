@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.env
+backups/*
+!backups/.gitkeep
+test-results/
+playwright-report/
+THIRD_PARTY_NOTICES
+*.log

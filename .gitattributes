@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.png binary
+# Experiments from the research phase, not part of the product.
+spikes/** linguist-documentation
