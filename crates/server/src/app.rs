@@ -8,6 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use sqlx::PgPool;
+use tokio::sync::Notify;
 use tower::ServiceExt;
 use tower_http::services::{ServeDir, ServeFile};
 use tracing::Instrument;
@@ -17,7 +18,7 @@ use crate::{
     auth,
     config::PublicAddress,
     error::{AppError, REQUEST_ID, Result},
-    system,
+    system, workflows,
 };
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -29,6 +30,8 @@ pub struct App {
     pub setup_code: Arc<str>,
     pub web_dir: Option<Arc<PathBuf>>,
     pub started: Instant,
+    /// Tells the workers that a step may be due.
+    pub wake: Arc<Notify>,
 }
 
 /// The address of the direct connection. Forwarding headers are not trusted, because anyone can send them.
@@ -52,6 +55,7 @@ pub fn router(app: App) -> Router {
     Router::new()
         .merge(auth::routes())
         .merge(system::routes())
+        .merge(workflows::routes())
         .fallback(web_page)
         .method_not_allowed_fallback(async || {
             AppError::new(

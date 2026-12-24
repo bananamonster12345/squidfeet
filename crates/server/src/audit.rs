@@ -13,6 +13,10 @@ pub enum Action {
     SessionRevoked,
     AccountUpdated,
     PasswordChanged,
+    WorkflowCreated,
+    WorkflowDeleted,
+    RunStarted,
+    ApprovalDecided,
 }
 
 impl Action {
@@ -26,6 +30,10 @@ impl Action {
             Self::SessionRevoked => "session.revoked",
             Self::AccountUpdated => "account.updated",
             Self::PasswordChanged => "password.changed",
+            Self::WorkflowCreated => "workflow.created",
+            Self::WorkflowDeleted => "workflow.deleted",
+            Self::RunStarted => "run.started",
+            Self::ApprovalDecided => "approval.decided",
         }
     }
 }

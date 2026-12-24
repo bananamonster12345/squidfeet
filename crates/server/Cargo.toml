@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 anyhow = "1"
+engine = { path = "../engine" }
 argon2 = "0.6"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "matched-path"] }
 axum-extra = { version = "0.12", default-features = false, features = ["cookie"] }

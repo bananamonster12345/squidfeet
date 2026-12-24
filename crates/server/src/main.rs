@@ -7,13 +7,18 @@ use squidfeet::{
     auth,
     config::{self, Config},
     sessions, system,
+    worker::Worker,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     signal::unix::{SignalKind, signal},
+    sync::Notify,
 };
 use tracing_subscriber::EnvFilter;
+
+/// How many steps can run at the same time. The database pool must stay larger.
+const WORKERS: usize = 4;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -64,6 +69,11 @@ async fn serve() -> anyhow::Result<()> {
         }
     });
 
+    let wake = Arc::<Notify>::default();
+    for _ in 0..WORKERS {
+        tokio::spawn(Worker::new(db.clone(), wake.clone()).run_forever());
+    }
+
     let setup_code = auth::create_setup_code();
     let has_owner: bool = sqlx::query_scalar("SELECT EXISTS (SELECT FROM app_user)")
         .fetch_one(&db)
@@ -85,6 +95,7 @@ async fn serve() -> anyhow::Result<()> {
         setup_code: setup_code.into(),
         web_dir: config.web_dir.map(Arc::new),
         started: Instant::now(),
+        wake,
     };
     let (mut terminate, mut interrupt) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
     axum::serve(
