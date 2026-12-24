@@ -1,6 +1,6 @@
 # ADR 0004. JSONata for expressions
 
-Status: accepted, 2026-12-23
+Status: reopened, 2026-12-23, by [ADR 0011](0011-rust-server.md). The reference JSONata implementation is JavaScript. Phase 2 starts by testing candidates that run in Rust, such as CEL, JMESPath and JSONata ports, with the attacks and the endless expression described below.
 
 **Context.** n8n's JavaScript-like expressions led to CVE-2025-68613 and then CVE-2026-25049.
 

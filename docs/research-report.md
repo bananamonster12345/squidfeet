@@ -200,6 +200,8 @@ It is the strongest alternative: MIT, TypeScript, active, and connector-rich. A 
 
 ## 11. Recommended stack
 
+> **Changed on 2026-12-23.** The server and engine are now Rust. This section records the original recommendation. See [ADR 0011](decisions/0011-rust-server.md).
+
 | Layer | Choice | Main reason |
 |---|---|---|
 | Language | TypeScript throughout | One language for engine, SDK and interface, and direct reuse of the MIT sources above |

@@ -4,7 +4,7 @@ Status: accepted, 2026-12-23. Only the web and API shell exists so far. See [pro
 
 ## 1. Shape of the system
 
-One TypeScript monorepo and one PostgreSQL database. A few processes are separated by **trust level**, not by feature. This is a modular monolith: module boundaries are enforced in code, and only security boundaries become containers.
+One repository and one PostgreSQL database. The server side is Rust and the web interface is TypeScript with React ([ADR 0011](decisions/0011-rust-server.md)). A few processes are separated by **trust level**, not by feature. This is a modular monolith: module boundaries are enforced in code, and only security boundaries become containers.
 
 ```mermaid
 flowchart LR
@@ -51,7 +51,7 @@ A workflow is versioned JSON. Publishing freezes a version, and every execution 
 }
 ```
 
-Values may contain JSONata expressions that read earlier outputs. JSONata offers no file or network access. It has had a prototype-pollution bug, and an endless expression never stops by itself, so evaluation runs in a worker thread with frozen prototypes and hard time and size limits ([ADR 0004](decisions/0004-jsonata-expressions.md)).
+Values may contain expressions that read earlier outputs. The language must offer no file or network access, and evaluation needs hard time and size limits. The choice of language is open again since the move to Rust ([ADR 0004](decisions/0004-jsonata-expressions.md)).
 
 Exports never contain secrets, only the names of the credentials needed.
 
@@ -104,7 +104,7 @@ Actions with no declared class are treated as `non_repeatable`.
 
 ### Other behaviour
 
-- **Queue:** pg-boss behind a small `Queue` interface. Our tables hold the truth and jobs are only wake-up signals, so a lost or duplicated job is harmless. A sweeper re-enqueues stalled work. We do not use pg-boss's own dependency feature.
+- **Queue:** a job table in the same database, claimed with `FOR UPDATE SKIP LOCKED`, behind a small `Queue` interface. Our tables hold the truth and jobs are only wake-up signals, so a lost or duplicated job is harmless. A sweeper re-enqueues stalled work.
 - **Cancellation:** a flag checked between steps, plus an abort signal for running calls.
 - **Replay:** a new execution can start from any step, reusing recorded earlier outputs. Non-repeatable steps need confirmation again.
 - **Approvals:** a `waiting` step tied to a **hash of the exact content** shown. If the content changes, the approval is void.
@@ -114,7 +114,7 @@ Actions with no declared class are treated as `non_repeatable`.
 | Tier | Written as | Runs where | Trust |
 |---|---|---|---|
 | 1. Declarative | JSON manifest, often imported from OpenAPI | Broker. No custom code | Highest |
-| 2. SDK | TypeScript package | Runner | Untrusted |
+| 2. SDK | TypeScript package, or a WebAssembly module if Phase 4 shows it works well | Runner | Untrusted |
 | 3. Adapted | Selected Activepieces pieces, built from source | Runner, through an adapter | Untrusted |
 
 A manifest declares identity, version, licence, auth schemes, allowed hosts, actions, triggers, JSON Schemas for input and output, pagination, rate limits, error mapping and effect classes.

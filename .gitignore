@@ -5,5 +5,6 @@ backups/*
 !backups/.gitkeep
 test-results/
 playwright-report/
-THIRD_PARTY_NOTICES
+THIRD_PARTY_NOTICES*
 *.log
+target/

@@ -1,0 +1,8 @@
+{
+  "compilerOptions": {
+    "target": "ES2024", "module": "NodeNext", "moduleResolution": "NodeNext",
+    "strict": true, "noUncheckedIndexedAccess": true, "noUnusedLocals": true,
+    "noEmit": true, "resolveJsonModule": true, "skipLibCheck": true, "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true, "erasableSyntaxOnly": true, "types": ["node"]
+  }
+}

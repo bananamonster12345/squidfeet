@@ -1,0 +1,10 @@
+.git
+**/node_modules
+**/dist
+backups
+docs
+spikes
+e2e
+.env
+target
+rust-toolchain.toml
