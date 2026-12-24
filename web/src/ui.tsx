@@ -1,5 +1,6 @@
-import { useId, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react';
+import { useId, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from 'react';
 import { ApiError, type Check } from './api.ts';
+import type { RunStatus, StepStatus } from './workflow.ts';
 
 export function Button({ kind = 'primary', className = '', ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { kind?: 'primary' | 'quiet' | 'danger' }) {
   const look = {
@@ -25,6 +26,38 @@ export function Field({ label, hint, error, ...props }: InputHTMLAttributes<HTML
       {(error || hint) && <p id={`${id}-note`} className={`text-sm ${error ? 'text-error' : 'text-dim'}`}>{error ?? hint}</p>}
     </div>
   );
+}
+
+export function TextArea({ label, hint, error, className = '', ...props }: TextareaHTMLAttributes<HTMLTextAreaElement> & { label: string; hint?: string; error?: string | null }) {
+  const id = useId();
+  return (
+    <div className="grid gap-1.5">
+      <label htmlFor={id} className="font-medium">{label}</label>
+      <textarea
+        id={id}
+        aria-invalid={!!error}
+        aria-describedby={error || hint ? `${id}-note` : undefined}
+        className={`w-full rounded-md border bg-ground px-3 py-2 ${error ? 'border-error' : 'border-field'} ${className}`}
+        {...props}
+      />
+      {(error || hint) && <p id={`${id}-note`} className={`text-sm ${error ? 'text-error' : 'text-dim'}`}>{error ?? hint}</p>}
+    </div>
+  );
+}
+
+const STATUS: Record<RunStatus | StepStatus, readonly [string, string, string]> = {
+  queued: ['○', 'text-dim', 'Queued'],
+  running: ['◐', 'text-accent', 'Running'],
+  waiting: ['▲', 'text-warning', 'Waiting'],
+  succeeded: ['●', 'text-ok', 'Done'],
+  failed: ['■', 'text-error', 'Failed'],
+  skipped: ['–', 'text-dim', 'Not taken'],
+  cancelled: ['×', 'text-dim', 'Cancelled'],
+};
+
+export function StatusMark({ status }: { status: RunStatus | StepStatus }) {
+  const [shape, colour, word] = STATUS[status];
+  return <span className={`inline-flex items-center gap-1.5 whitespace-nowrap ${colour}`}><span aria-hidden className="text-[11px]">{shape}</span>{word}</span>;
 }
 
 const STATE = { ok: ['●', 'text-ok', 'OK'], warning: ['▲', 'text-warning', 'Warning'], error: ['■', 'text-error', 'Error'] } as const;

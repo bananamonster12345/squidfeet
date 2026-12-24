@@ -1,0 +1,81 @@
+import { formatDuration } from './format.ts';
+
+/** The same shapes as in crates/engine/src/definition.rs. */
+export interface Field { name: string; value: unknown }
+export type Kind =
+  | { type: 'manual'; config: { input: unknown } }
+  | { type: 'set'; config: { fields: Field[] } }
+  | { type: 'condition'; config: { test: string } }
+  | { type: 'join'; config: Record<string, never> }
+  | { type: 'delay'; config: { seconds: number } }
+  | { type: 'approval'; config: { message: string } };
+export type StepType = Kind['type'];
+export type StepNode = { id: string; name: string; position: { x: number; y: number } } & Kind;
+export interface Edge { from: string; output: string; to: string }
+export interface Definition { schemaVersion: 1; nodes: StepNode[]; edges: Edge[] }
+export interface Problem { node: string | null; message: string }
+
+export interface Workflow { id: string; name: string; definition: Definition; revision: number; problems: Problem[] }
+export interface WorkflowSummary { id: string; name: string; updatedAt: string; lastRunStatus: RunStatus | null; lastRunAt: string | null }
+
+export type RunStatus = 'running' | 'waiting' | 'succeeded' | 'failed';
+export type StepStatus = 'queued' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'skipped' | 'cancelled';
+export interface Run { id: string; workflowId: string; workflowName: string; version: number; status: RunStatus; startedAt: string; finishedAt: string | null }
+export interface StepRow {
+  nodeId: string; status: StepStatus; runAt: string | null; attempt: number; input: unknown; outputName: string | null; output: unknown;
+  error: string | null; question: string | null; contentHash: string | null; decidedBy: string | null; startedAt: string | null; finishedAt: string | null;
+}
+export interface Attempt { nodeId: string; attempt: number; startedAt: string; finishedAt: string | null; outcome: 'completed' | 'failed' | 'interrupted' | null }
+export interface RunDetail { run: Run; definition: Definition; steps: StepRow[]; attempts: Attempt[] }
+
+interface TypeInfo { label: string; about: string; outputs: string[]; icon: string }
+/** The icon is an SVG path on a grid of 16 by 16. */
+export const TYPES: Record<StepType, TypeInfo> = {
+  manual: { label: 'Start', about: 'Starts a run when you press Run, with this data.', outputs: ['main'], icon: 'M5 3l8 5-8 5z' },
+  set: { label: 'Set data', about: 'Builds new data from the fields you list.', outputs: ['main'], icon: 'M6 3H4v4L2.5 8 4 9v4h2M10 3h2v4l1.5 1L12 9v4h-2' },
+  condition: { label: 'Condition', about: 'Continues on “true” or “false”, with the data unchanged.', outputs: ['true', 'false'], icon: 'M8 2l6 6-6 6-6-6z' },
+  join: { label: 'Join', about: 'Waits for every branch that is still active, then continues once.', outputs: ['main'], icon: 'M2 4h3l4 4h5M2 12h3l4-4' },
+  delay: { label: 'Delay', about: 'Waits, also while the server is restarted.', outputs: ['main'], icon: 'M8 2a6 6 0 100 12A6 6 0 008 2zM8 5v3l2 2' },
+  approval: { label: 'Approval', about: 'Stops until you approve or reject exactly what is shown.', outputs: ['approved', 'rejected'], icon: 'M3 3h10v10H3zM5.5 8l2 2 3-4' },
+};
+/** A workflow has one start step, which exists from the beginning. */
+export const ADDABLE = ['set', 'condition', 'join', 'delay', 'approval'] as const;
+
+export function emptyKind(type: StepType): Kind {
+  switch (type) {
+    case 'manual': return { type, config: { input: {} } };
+    case 'set': return { type, config: { fields: [{ name: '', value: '' }] } };
+    case 'condition': return { type, config: { test: '' } };
+    case 'join': return { type, config: {} };
+    case 'delay': return { type, config: { seconds: 60 } };
+    case 'approval': return { type, config: { message: '' } };
+  }
+}
+
+export function freeId(type: StepType, taken: string[]) {
+  let n = 1;
+  while (taken.includes(`${type}_${n}`)) n++;
+  return `${type}_${n}`;
+}
+
+/** Every step that can come before this one. Expressions can use the output of those that ran. */
+export function ancestors(id: string, edges: Edge[]): string[] {
+  const found = new Set<string>();
+  const visit = (to: string) => {
+    for (const e of edges) if (e.to === to && e.from !== id && !found.has(e.from)) { found.add(e.from); visit(e.from); }
+  };
+  visit(id);
+  return [...found];
+}
+
+/** What the step does, in a few words, for the canvas. */
+export function summary(kind: Kind): string {
+  switch (kind.type) {
+    case 'manual': return 'Pressing Run';
+    case 'set': return kind.config.fields.map((f) => f.name).filter(Boolean).join(', ') || 'No fields';
+    case 'condition': return kind.config.test || 'No test';
+    case 'join': return 'All branches';
+    case 'delay': return formatDuration(kind.config.seconds);
+    case 'approval': return kind.config.message || 'No question';
+  }
+}

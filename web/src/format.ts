@@ -24,3 +24,9 @@ export function describeAgent(ua: string) {
   const os = /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' : /Mac OS/.test(ua) ? 'macOS' : /Linux/.test(ua) ? 'Linux' : null;
   return browser ? `${browser}${os ? ` on ${os}` : ''}` : ua.slice(0, 40);
 }
+
+/** For runs and steps, where milliseconds matter. */
+export function formatSpan(from: string, to: string | null) {
+  const ms = Math.max(0, (to ? new Date(to).getTime() : Date.now()) - new Date(from).getTime());
+  return ms < 1000 ? `${Math.round(ms)} ms` : ms < 60_000 ? `${(ms / 1000).toFixed(1)} s` : formatDuration(Math.round(ms / 1000));
+}

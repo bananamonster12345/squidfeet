@@ -11,6 +11,7 @@
 
 use std::{
     collections::HashMap,
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc,
         atomic::{AtomicI64, Ordering},
@@ -226,7 +227,10 @@ impl Worker {
             return Ok(());
         };
         let scope = state.scope(node, kind);
-        let result = run(kind, &scope);
+        // A fault in one step must not end the worker, because then no other step would run either.
+        let result = catch_unwind(AssertUnwindSafe(|| run(kind, &scope))).unwrap_or_else(|_| {
+            Err("The step failed because of an error in Squidfeet itself. See the server log.".into())
+        });
         self.checkpoint()?;
 
         let mut tx = self.db.begin().await?;

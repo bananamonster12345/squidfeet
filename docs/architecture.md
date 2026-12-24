@@ -51,7 +51,9 @@ A workflow is versioned JSON. Publishing freezes a version, and every execution 
 }
 ```
 
-Values may contain expressions that read earlier outputs. The language must offer no file or network access, and evaluation needs hard time and size limits. The choice of language is open again since the move to Rust ([ADR 0004](decisions/0004-jsonata-expressions.md)).
+Values may contain expressions that read earlier outputs. The language is MiniJinja. It has no file or network access, and the work of each expression is limited ([ADR 0004](decisions/0004-minijinja-expressions.md)).
+
+The example shows the planned shape with connectors. [engine.md](engine.md) describes the step types that exist now.
 
 Exports never contain secrets, only the names of the credentials needed.
 
@@ -104,7 +106,7 @@ Actions with no declared class are treated as `non_repeatable`.
 
 ### Other behaviour
 
-- **Queue:** a job table in the same database, claimed with `FOR UPDATE SKIP LOCKED`, behind a small `Queue` interface. Our tables hold the truth and jobs are only wake-up signals, so a lost or duplicated job is harmless. A sweeper re-enqueues stalled work.
+- **Queue:** the step rows themselves, claimed with `FOR UPDATE SKIP LOCKED`. There is no separate job table that could disagree with them. An attempt number and a lease protect each claim. A worker returns steps with an expired lease to the queue.
 - **Cancellation:** a flag checked between steps, plus an abort signal for running calls.
 - **Replay:** a new execution can start from any step, reusing recorded earlier outputs. Non-repeatable steps need confirmation again.
 - **Approvals:** a `waiting` step tied to a **hash of the exact content** shown. If the content changes, the approval is void.

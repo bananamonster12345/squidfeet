@@ -12,6 +12,10 @@ const LABELS: Record<string, string> = {
   'session.revoked': 'Session ended by the owner',
   'account.updated': 'Name changed',
   'password.changed': 'Password changed',
+  'workflow.created': 'Workflow created',
+  'workflow.deleted': 'Workflow deleted',
+  'run.started': 'Run started',
+  'approval.decided': 'Approval decided',
   'backup.created': 'Backup created',
   'backup.restored': 'Backup restored',
 };
@@ -27,7 +31,7 @@ export const useAudit = () =>
 
 function detail(e: AuditEvent) {
   const d = e.detail;
-  return [d.username && `as “${d.username}”`, d.displayName && `to “${d.displayName}”`, d.file, d.via && `with the ${d.via}`, d.otherSessionsEnded ? `${d.otherSessionsEnded} other sessions ended` : null]
+  return [d.username && `as “${d.username}”`, d.displayName && `to “${d.displayName}”`, d.file, d.name && `“${d.name}”`, d.decision, d.via && `with the ${d.via}`, d.otherSessionsEnded ? `${d.otherSessionsEnded} other sessions ended` : null]
     .filter(Boolean)
     .join(', ');
 }
@@ -55,7 +59,7 @@ export function Activity() {
     <div className="grid gap-6">
       <div>
         <h1 className="text-2xl font-semibold">Activity</h1>
-        <p className="mt-1 text-dim">Sign-ins, account changes and backups on this server, newest first.</p>
+        <p className="mt-1 text-dim">Sign-ins, account changes, runs, approvals and backups on this server, newest first.</p>
       </div>
       <Panel title="Events">
         {audit.isPending ? <Loading /> : audit.isError && !audit.data ? <Failed error={audit.error} retry={() => audit.refetch()} /> : (

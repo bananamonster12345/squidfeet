@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proves the Phase 1 acceptance criteria on a new install, in a separate Docker project.
+# Proves the acceptance criteria on a new install, in a separate Docker project.
 # It removes only the project that it creates.
 set -euo pipefail
 cd "$(dirname "$0")/.."

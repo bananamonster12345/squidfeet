@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { expect, test, type Page } from '@playwright/test';
 
 // Runs in order against a new install. scripts/acceptance.sh prepares it.
@@ -56,14 +57,14 @@ test.describe('new install', () => {
   test('every page opens, also from its address, and nothing overflows on a phone', async ({ page }) => {
     await signIn(page, PASSWORD);
     await expect(page.getByRole('heading', { level: 1 })).toContainText('check');
-    for (const [name, path] of [['Activity', '/activity'], ['Settings', '/settings'], ['Overview', '/']] as const) {
+    for (const [name, path] of [['Workflows', '/workflows'], ['Runs', '/runs'], ['Activity', '/activity'], ['Settings', '/settings'], ['Overview', '/']] as const) {
       await page.getByRole('link', { name, exact: true }).click();
       await expect(page).toHaveURL(path);
       await page.reload();
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
     }
     await page.setViewportSize({ width: 360, height: 740 });
-    for (const path of ['/', '/activity', '/settings']) {
+    for (const path of ['/', '/workflows', '/runs', '/activity', '/settings']) {
       await page.goto(path);
       await expect(page.getByRole('heading', { level: 2 }).first()).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), path).toBeLessThanOrEqual(0);
@@ -71,6 +72,154 @@ test.describe('new install', () => {
     await shot(page, 'phone-settings');
     await page.goto('/nope');
     await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible();
+  });
+
+  test('draw a workflow, run it and approve it', async ({ page }) => {
+    await signIn(page, PASSWORD);
+    await page.getByRole('link', { name: 'Workflows', exact: true }).click();
+    await page.getByLabel('Name').fill('Check a salary');
+    await page.getByRole('button', { name: 'Create workflow' }).click();
+
+    const canvas = page.getByRole('region', { name: 'Canvas' });
+    const node = (id: string) => canvas.locator(`[data-id="${id}"]`);
+    const panel = page.getByRole('complementary', { name: 'Step settings' });
+    const add = (name: string) => page.getByRole('group', { name: 'Add a step' }).getByRole('button', { name }).click();
+    await node('start').click();
+    await panel.getByLabel('Input data').fill('{ "company": "Example Pte Ltd", ');
+    await expect(panel.getByText('not valid JSON')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Save and run' })).toBeDisabled();
+    await panel.getByLabel('Input data').fill('{ "company": "Example Pte Ltd", "salary": 6000 }');
+    // Each new step is connected to the selected one.
+    await add('Condition');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(panel.getByRole('alert')).toHaveText('Enter a test.');
+    await panel.getByLabel('Test').fill('input.salary >= 5000');
+    await add('Approval');
+    await panel.getByLabel('Question').fill('Apply to {{ input.company }}?');
+    await add('Set data');
+    await panel.getByLabel('Name of field 1').fill('note');
+    await panel.getByLabel('Value of field 1').fill('{{ input.company }} pays {{ steps.condition_1.salary }}');
+    await node('condition_1').click();
+    await add('Delay');
+    await panel.getByLabel('Unit').selectOption('hours');
+    // Connect with the mouse as well: from the delay to a join, which also receives the approved branch.
+    await add('Join');
+    const from = await node('set_1').locator('.source').boundingBox();
+    const to = await node('join_1').locator('.target').boundingBox();
+    await page.mouse.move(from!.x + from!.width / 2, from!.y + from!.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(to!.x + to!.width / 2, to!.y + to!.height / 2, { steps: 8 });
+    await page.mouse.up();
+    await expect(canvas.locator('.react-flow__edge')).toHaveCount(6);
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+    await shot(page, 'editor');
+    await page.reload();
+    await expect(page.getByRole('heading', { name: 'Ready to run', exact: true })).toBeVisible();
+    await expect(canvas.locator('.react-flow__edge')).toHaveCount(6);
+
+    await page.getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(page).toHaveURL(/\/runs\//);
+    const details = page.getByRole('complementary', { name: 'Step details' });
+    await expect(details.getByText('Apply to Example Pte Ltd?')).toBeVisible();
+    await shot(page, 'run-approval');
+    await details.getByRole('button', { name: 'Approve' }).click();
+    await expect(page.locator('main header').getByText('Done')).toBeVisible();
+    await details.getByRole('button', { name: /Set data/ }).click();
+    await expect(details.getByLabel('Output')).toContainText('Example Pte Ltd pays 6000');
+    await node('delay_1').click();
+    await expect(details).toContainText('took another branch');
+    await shot(page, 'run-done');
+    await page.getByRole('link', { name: 'Runs', exact: true }).click();
+    await expect(page.getByRole('listitem').filter({ hasText: 'Check a salary' })).toContainText('Done');
+
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.getByRole('link', { name: 'Check a salary' }).click();
+    await page.getByRole('link', { name: 'Edit workflow' }).click();
+    await expect(page.getByRole('heading', { name: 'Ready to run', exact: true })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+    await shot(page, 'phone-editor');
+  });
+
+  test('unsaved changes are protected', async ({ page, browser }) => {
+    const other = await browser.newPage();
+    await signIn(other, PASSWORD);
+    await signIn(page, PASSWORD);
+    for (const p of [page, other]) {
+      await p.getByRole('link', { name: 'Workflows', exact: true }).click();
+      await p.getByRole('link', { name: 'Check a salary' }).click();
+      await expect(p.getByText('Saved', { exact: true })).toBeVisible();
+    }
+    await other.getByLabel('Workflow name').fill('Changed elsewhere');
+    await other.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(other.getByText('Saved', { exact: true })).toBeVisible();
+
+    await page.getByLabel('Workflow name').fill('Lost?');
+    page.once('dialog', (d) => d.dismiss());
+    await page.getByRole('link', { name: 'Overview' }).click();
+    await expect(page.getByLabel('Workflow name')).toHaveValue('Lost?');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByRole('alert')).toContainText('changed in another window');
+    page.once('dialog', (d) => d.accept());
+    await page.getByRole('button', { name: 'Reload' }).click();
+    await expect(page.getByLabel('Workflow name')).toHaveValue('Changed elsewhere');
+    page.once('dialog', (d) => d.accept());
+    await page.getByRole('button', { name: 'Delete' }).click();
+    await expect(page.getByText('No workflows yet')).toBeVisible();
+  });
+
+  // The Rust tests stop the worker at each point of its code. This test kills the real process.
+  test('runs survive a killed server', async ({ page }) => {
+    test.skip(!process.env.COMPOSE_PROJECT_NAME, 'needs the Docker installation of scripts/acceptance.sh');
+    test.setTimeout(180_000);
+    const compose = (...args: string[]) => execFileSync('docker', ['compose', ...args], { stdio: 'pipe' });
+    await signIn(page, PASSWORD);
+    await expect(page.getByRole('heading', { level: 1 })).toContainText('check');
+    const call = async (method: string, path: string, data?: unknown) => {
+      const answer = await page.request.fetch(`/api${path}`, { method, data, headers: { origin: process.env.E2E_URL! } });
+      expect(answer.ok(), `${method} ${path}: ${await answer.text()}`).toBe(true);
+      return answer.json();
+    };
+    const STEPS = 100, RUNS = 40;
+    const position = { x: 0, y: 0 };
+    const ids = ['start', ...Array.from({ length: STEPS }, (_, i) => `n${i + 1}`)];
+    const nodes: object[] = ids.map((id, i) => i
+      ? { id, name: id, position, type: 'set', config: { fields: [{ name: 'n', value: '{{ input.n + 1 }}' }] } }
+      : { id, name: id, position, type: 'manual', config: { input: { n: 0 } } });
+    nodes.push({ id: 'ask', name: 'ask', position, type: 'approval', config: { message: 'Reached {{ input.n }}' } });
+    const edges = [...ids.slice(1), 'ask'].map((to, i) => ({ from: ids[i], output: 'main', to }));
+    const { id } = await call('POST', '/workflows', { name: 'Killed' });
+    await call('PUT', `/workflows/${id}`, { name: 'Killed', revision: 1, definition: { schemaVersion: 1, nodes, edges } });
+    const { id: alone } = await call('POST', `/workflows/${id}/runs`);
+    await expect.poll(async () => (await call('GET', `/runs/${alone}`)).run.status).toBe('waiting');
+    const { steps } = await call('GET', `/runs/${alone}`);
+    const last = steps.find((s: { nodeId: string }) => s.nodeId === `n${STEPS}`);
+    console.log(`${((Date.parse(last.finishedAt) - Date.parse(steps[0].startedAt)) / STEPS).toFixed(1)} ms for each step of a single run`);
+    for (let i = 1; i < RUNS; i++) await call('POST', `/workflows/${id}/runs`);
+
+    const runs = async () => (await call('GET', `/runs?workflow=${id}`)) as { id: string; status: string }[];
+    let kills = 0;
+    for (; kills < 5 && (await runs()).some((r) => r.status === 'running'); kills++) {
+      compose('kill', 'app');
+      compose('up', '-d', '--wait', '--no-build', 'app');
+      await page.waitForTimeout(300);
+    }
+    // A step that was cut off continues when its lease of 30 seconds ends.
+    await expect.poll(async () => (await runs()).filter((r) => r.status === 'waiting').length, { timeout: 90_000, intervals: [2000] }).toBe(RUNS);
+    let interrupted = 0;
+    for (const run of await runs()) {
+      const detail = await call('GET', `/runs/${run.id}`);
+      const ask = detail.steps.find((s: { nodeId: string }) => s.nodeId === 'ask');
+      expect(ask.question).toBe(`Reached ${STEPS}`);
+      const outcomes: string[] = detail.attempts.map((a: { outcome: string }) => a.outcome);
+      expect(outcomes.filter((o) => o === 'completed')).toHaveLength(STEPS + 2);
+      interrupted += outcomes.filter((o) => o === 'interrupted').length;
+      await call('POST', `/runs/${run.id}/steps/ask/decision`, { approve: true, contentHash: ask.contentHash });
+    }
+    expect((await runs()).every((r) => r.status === 'succeeded')).toBe(true);
+    console.log(`${kills} kills, ${RUNS * (STEPS + 2)} steps, ${interrupted} attempts interrupted, every step completed once`);
+    expect(kills).toBeGreaterThan(1);
+    await call('DELETE', `/workflows/${id}`);
   });
 
   test('change the name and password, and end another session', async ({ page, browser }) => {

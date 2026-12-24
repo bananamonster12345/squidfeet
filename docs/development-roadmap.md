@@ -25,6 +25,8 @@ Complete. The build decision was approved on 2026-12-23.
 - **Security:** T11, T13. Binds to localhost by default.
 
 ## Phase 2. Workflow engine
+Built in two parts. Part 1 draws and runs: canvas, manual start, set data, condition, join, delay, approval, run view. Part 2 adds control: schedule, loop, error handler, retries, timeouts, cancellation, replay, import and export.
+
 - **Objective:** draw, run, crash and resume a workflow.
 - **Architecture change:** `engine`, orchestrator, queue, step tables.
 - **Tasks:** definition schema and versions; canvas; nodes for manual trigger, schedule, set data, condition, loop, parallel and join, delay, approval, error handler; retries, timeouts, cancellation; replay from a step; import and export; first Execution Inspector.

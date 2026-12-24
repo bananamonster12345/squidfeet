@@ -1,7 +1,7 @@
-# Phase 0 experiments
+# Experiments
 
 Throwaway code that tests assumptions. It is not part of the platform.
-Run on 2026-12-23 with Node 22.24, PostgreSQL 16, pg-boss 12.43 and undici 8.14.
+A to E ran on 2026-12-23 with Node 22.24, PostgreSQL 16, pg-boss 12.43 and undici 8.14.
 
 ## A. Crash recovery (`drive.mjs`, `worker.mjs`)
 ```
@@ -30,3 +30,6 @@ Loopback (decimal, hex, IPv6, IPv4-mapped), private, link-local, carrier-grade N
 
 ## E. JSONata limits
 Expressions `constructor`, `__proto__`, `$constructor` and `$toString.constructor("return process")()` returned undefined. `($f:=function($n){$f($n+1)};$f(1))` did not stop and was killed after 8 seconds.
+
+## F. Expression languages for Rust (`expressions/`)
+Run on 2026-12-24 with `cargo build --release`, then `python3 run.py` in that folder. MiniJinja stopped every attack within 1 ms and 9 MB. The results are in [ADR 0004](../docs/decisions/0004-minijinja-expressions.md).
