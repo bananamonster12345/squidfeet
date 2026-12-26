@@ -17,7 +17,9 @@ use uuid::Uuid;
 use crate::{
     app::App,
     audit::Action,
+    credentials,
     error::{AppError, Body, Fields, Result},
+    loops,
     sessions::Actor,
     triggers::scheduled_at,
     worker::{self, Ending, lock_open_step, settle},
@@ -42,6 +44,14 @@ pub fn not_found(what: &str) -> AppError {
         "not_found",
         format!("This {what} does not exist. It may have been deleted."),
     )
+}
+
+pub fn too_many_runs() -> AppError {
+    let message = format!(
+        "{} runs of this workflow are open. Stop or finish some first.",
+        worker::MAX_OPEN_RUNS
+    );
+    AppError::new(StatusCode::TOO_MANY_REQUESTS, "too_many_runs", message)
 }
 
 fn check_name(name: &str) -> Result<()> {
@@ -84,7 +94,7 @@ pub async fn list(State(app): State<App>, _actor: Actor) -> Result<Json<Vec<Summ
         "SELECT w.id, w.name, w.updated_at, w.active_version_id IS NOT NULL AS active, w.next_run_at, r.status AS last_run_status, r.started_at AS last_run_at
          FROM workflow w
          LEFT JOIN LATERAL (
-           SELECT status, started_at FROM execution WHERE workflow_id = w.id ORDER BY started_at DESC LIMIT 1) r ON true
+           SELECT status, started_at FROM execution WHERE workflow_id = w.id AND parent_id IS NULL ORDER BY started_at DESC LIMIT 1) r ON true
          ORDER BY w.updated_at DESC",
     )
     .fetch_all(&app.db)
@@ -215,11 +225,18 @@ pub async fn save(
 
 async fn remove(State(app): State<App>, actor: Actor, Path(id): Path<Uuid>) -> Result<Json<Value>> {
     let mut tx = app.db.begin().await?;
-    let name: Option<String> = sqlx::query_scalar("DELETE FROM workflow WHERE id = $1 RETURNING name")
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await?;
+    // This kind of lock lets workers finish what they have begun.
+    let name: Option<String> =
+        sqlx::query_scalar("SELECT name FROM workflow WHERE id = $1 FOR NO KEY UPDATE")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
     let name = name.ok_or_else(|| not_found("workflow"))?;
+    loops::lock_runs(&mut tx, id).await?;
+    sqlx::query("DELETE FROM workflow WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     let detail = json!({ "workflow": id, "name": name });
     actor.record(&mut *tx, Action::WorkflowDeleted, detail).await?;
     tx.commit().await?;
@@ -266,6 +283,7 @@ pub async fn start_draft(app: &App, actor: &Actor, id: Uuid, data: Option<Value>
             .await?;
     let (name, Jsonb(definition)) = row.ok_or_else(|| not_found("workflow"))?;
     check_runnable(&definition)?;
+    credentials::check_allowed(&mut tx, id, &definition).await?;
     let data = data.or_else(|| match definition.trigger().map(|n| &n.kind) {
         Some(Kind::Webhook { sample }) => Some(sample.clone()),
         Some(Kind::Schedule { .. }) => Some(scheduled_at(OffsetDateTime::now_utc())),
@@ -275,13 +293,7 @@ pub async fn start_draft(app: &App, actor: &Actor, id: Uuid, data: Option<Value>
     let trigger = if actor.key.is_some() { "mcp" } else { "manual" };
     let run = worker::start(&mut tx, id, version, trigger, data)
         .await?
-        .ok_or_else(|| {
-            let message = format!(
-                "{} runs of this workflow are open. Stop or finish some first.",
-                worker::MAX_OPEN_RUNS
-            );
-            AppError::new(StatusCode::TOO_MANY_REQUESTS, "too_many_runs", message)
-        })?;
+        .ok_or_else(too_many_runs)?;
     let detail = json!({ "workflow": id, "name": name, "run": run });
     actor.record(&mut *tx, Action::RunStarted, detail).await?;
     tx.commit().await?;
@@ -302,12 +314,25 @@ pub struct Run {
     pub started_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339::option")]
     pub finished_at: Option<OffsetDateTime>,
+    /// The run with the loop, if this is an item of one.
+    pub parent_id: Option<Uuid>,
+    pub parent_node: Option<String>,
+    pub item_index: Option<i32>,
+    pub replay_of: Option<Uuid>,
 }
 
-/// A run in which nothing can continue without time passing or a person deciding is shown as waiting.
+/// A run in which nothing can continue without time passing or a person deciding is shown as waiting. The
+/// items of its loops count too, and an ended item means that the loop is about to continue.
 const RUNS: &str = "SELECT e.id, e.workflow_id, w.name AS workflow_name, v.number AS version, e.trigger, e.started_at, e.finished_at,
+    e.parent_id, e.parent_node, e.item_index, e.replay_of,
     CASE WHEN e.status = 'running'
-          AND NOT EXISTS (SELECT FROM step s WHERE s.execution_id = e.id AND s.status IN ('queued', 'running'))
+          AND NOT EXISTS (
+            WITH RECURSIVE part AS (
+              SELECT e.id, true AS open UNION ALL
+              SELECT c.id, c.status = 'running' FROM execution c JOIN part ON c.parent_id = part.id
+              WHERE part.open AND (c.status = 'running' OR NOT c.accounted))
+            SELECT FROM part WHERE NOT part.open
+              OR EXISTS (SELECT FROM step s WHERE s.execution_id = part.id AND s.status IN ('queued', 'running')))
          THEN 'waiting' ELSE e.status END AS status
     FROM execution e JOIN workflow w ON w.id = e.workflow_id JOIN workflow_version v ON v.id = e.version_id";
 
@@ -330,8 +355,9 @@ pub async fn list_runs(
     _actor: Actor,
     Query(filter): Query<Filter>,
 ) -> Result<Json<Vec<Run>>> {
-    let sql =
-        format!("{RUNS} WHERE $1::uuid IS NULL OR e.workflow_id = $1 ORDER BY e.started_at DESC LIMIT 100");
+    let sql = format!(
+        "{RUNS} WHERE e.parent_id IS NULL AND ($1::uuid IS NULL OR e.workflow_id = $1) ORDER BY e.started_at DESC LIMIT 100"
+    );
     let runs = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(filter.workflow)
         .fetch_all(&app.db)
@@ -355,6 +381,8 @@ struct Step {
     /// Identifies the exact content of an approval. The decision must name it.
     content_hash: Option<String>,
     decided_by: Option<String>,
+    /// The result was taken over from the run that this one repeats.
+    reused: bool,
     #[serde(with = "time::serde::rfc3339::option")]
     started_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -372,6 +400,8 @@ struct Attempt {
     finished_at: Option<OffsetDateTime>,
     outcome: Option<String>,
     error: Option<String>,
+    /// What an HTTP step sent.
+    request: Option<Value>,
 }
 
 /// The lengths keep the message and the data apart, so moving text from one to the other changes the hash.
@@ -397,7 +427,7 @@ pub async fn read_run(State(app): State<App>, _actor: Actor, Path(id): Path<Uuid
     .await?;
     let sql = format!(
         "SELECT s.node_id, s.status, s.run_at, s.attempt, s.input, s.output_name, s.output, s.error, s.question,
-                {CONTENT_HASH} AS content_hash, u.username AS decided_by, s.started_at, s.finished_at
+                {CONTENT_HASH} AS content_hash, u.username AS decided_by, s.reused, s.started_at, s.finished_at
          FROM step s LEFT JOIN app_user u ON u.id = s.decided_by
          WHERE s.execution_id = $1 ORDER BY s.started_at NULLS LAST, s.node_id"
     );
@@ -406,15 +436,24 @@ pub async fn read_run(State(app): State<App>, _actor: Actor, Path(id): Path<Uuid
         .fetch_all(&mut *tx)
         .await?;
     let attempts: Vec<Attempt> = sqlx::query_as(
-        "SELECT node_id, attempt, started_at, finished_at, outcome, error FROM step_attempt
+        "SELECT node_id, attempt, started_at, finished_at, outcome, error, request FROM step_attempt
          WHERE execution_id = $1 ORDER BY started_at, attempt",
     )
     .bind(id)
     .fetch_all(&mut *tx)
     .await?;
-    Ok(Json(
-        json!({ "run": run, "definition": definition, "steps": steps, "attempts": attempts }),
-    ))
+    let sql = format!("{RUNS} WHERE e.parent_id = $1 ORDER BY e.parent_node, e.item_index");
+    let items: Vec<Run> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
+    let items: Vec<Value> = items
+        .into_iter()
+        .map(|i| json!({ "run": i.id, "nodeId": i.parent_node, "index": i.item_index, "status": i.status }))
+        .collect();
+    Ok(Json(json!({
+        "run": run, "definition": definition, "steps": steps, "attempts": attempts, "items": items,
+    })))
 }
 
 #[derive(Deserialize)]

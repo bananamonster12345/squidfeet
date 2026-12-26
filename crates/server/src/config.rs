@@ -13,6 +13,7 @@ pub struct Config {
     pub allowed_private_hosts: String,
     /// Finished runs are deleted after this time.
     pub keep_runs_days: u32,
+    pub master_key_file: PathBuf,
 }
 
 /// The address typed into the browser. It decides which Host and Origin values are accepted.
@@ -45,6 +46,9 @@ impl Config {
             port: port()?,
             web_dir: var("WEB_DIR").map(PathBuf::from),
             allowed_private_hosts: var("ALLOWED_PRIVATE_HOSTS").unwrap_or_default(),
+            master_key_file: var("MASTER_KEY_FILE")
+                .context("MASTER_KEY_FILE is missing. It names a file with 64 random hexadecimal digits")?
+                .into(),
             keep_runs_days: var("KEEP_RUNS_DAYS")
                 .map_or(Ok(90), |d| d.parse())
                 .context("KEEP_RUNS_DAYS is not a number of days")?,

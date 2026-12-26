@@ -21,6 +21,7 @@ use uuid::Uuid;
 use crate::{
     app::App,
     audit::Action,
+    credentials,
     error::{AppError, Result},
     sessions::{Actor, hash, random_hex},
     worker,
@@ -91,6 +92,7 @@ pub async fn turn_on(State(app): State<App>, actor: Actor, Path(id): Path<Uuid>)
             .await?;
     let (name, Jsonb(definition), has_address) = row.ok_or_else(|| not_found("workflow"))?;
     check_runnable(&definition)?;
+    credentials::check_allowed(&mut tx, id, &definition).await?;
     let kind = definition.trigger().map(|n| &n.kind);
     if matches!(kind, Some(Kind::Manual { .. })) {
         let message =

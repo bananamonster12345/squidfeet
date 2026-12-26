@@ -10,9 +10,11 @@ The goal is a platform that runs automations by itself and speaks MCP. The steps
 
 1. Schedules, webhooks, HTTP step, retries, timeouts, error path, stopping a run.
 2. MCP server: AI apps can list, build, run and inspect workflows.
-3. Encrypted credentials for HTTP steps, with redaction.
+3. Encrypted credentials for HTTP steps, with redaction. OAuth2 stays in Phase 3.
 4. MCP client step: workflows use the tools of other MCP servers.
 5. Loops, replay, import and export.
+
+All five are built and in review.
 
 Then the remaining parts of Phases 3 and 4, and the career application.
 

@@ -12,14 +12,26 @@ A backup holds everything in the database, including your password hash. Store i
 
 There is no automatic schedule yet. Until the scheduler arrives in Phase 2, use your system's own, such as cron or Windows Task Scheduler.
 
+### Save the master key once
+The backup holds your credentials only in encrypted form. The key for them is not in it, so that a stolen backup reveals no secret. Show the key, and keep it in a password manager, not beside your backups:
+
+```sh
+docker compose exec app /squidfeet show-master-key
+```
+
+Without this key, a restored installation works, but you must enter each secret again.
+
 ## Restore on a new computer
 
 Put the file in `backups/`, then run this before the first start:
 
 ```sh
 docker compose run --rm restore squidfeet-20261223T120000Z.dump
+docker compose run --rm restore-master-key       # asks for the master key
 docker compose up -d --build --wait
 ```
+
+Skip the second command if you stored no credentials. It keeps the key that it replaces in the same volume.
 
 ## Replace existing data
 

@@ -8,7 +8,7 @@ use std::{
 };
 
 use axum::http::StatusCode;
-use common::{Api, definition, http, step};
+use common::{Api, definition, http, step, vault};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use squidfeet::worker::{Stop, Worker};
@@ -154,7 +154,7 @@ async fn a_crash_at_any_point_changes_nothing(db: PgPool) {
     // The first round is undisturbed.
     for checkpoint in std::iter::once(i64::MAX).chain(0..) {
         let id = api.start(&workflow).await;
-        let doomed = Worker::doomed(api.client.db.clone(), http(), checkpoint);
+        let doomed = Worker::doomed(api.client.db.clone(), http(), vault(), checkpoint);
         let mut killed = false;
         for round in 0..100 {
             assert!(round < 99, "the run did not end");
@@ -252,7 +252,9 @@ async fn a_step_that_always_crashes_is_given_up(db: PgPool) {
     let id = api.start(&workflow).await;
     for _ in 0..5 {
         assert!(matches!(
-            Worker::doomed(api.client.db.clone(), http(), 0).run_one().await,
+            Worker::doomed(api.client.db.clone(), http(), vault(), 0)
+                .run_one()
+                .await,
             Err(Stop::Killed)
         ));
     }

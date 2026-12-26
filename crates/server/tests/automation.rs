@@ -11,7 +11,7 @@ use axum::{
     http::{HeaderMap, Method, Request, StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
-use common::{Api, http, step};
+use common::{Api, http, step, vault};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use squidfeet::worker::{Stop, Worker};
@@ -228,7 +228,7 @@ async fn a_crash_never_sends_a_request_twice(db: PgPool) {
             let mut config = request("POST", &format!("{url}/echo"), "{\"a\": 1}");
             config["repeatable"] = json!(repeatable);
             let run = call(&api, config, json!({})).await;
-            let doomed = Worker::doomed(api.client.db.clone(), http(), checkpoint);
+            let doomed = Worker::doomed(api.client.db.clone(), http(), vault(), checkpoint);
             let killed = loop {
                 match doomed.run_one().await {
                     Ok(true) => {}
@@ -370,7 +370,7 @@ async fn a_crash_neither_loses_nor_repeats_a_scheduled_run(db: PgPool) {
         .await;
     for checkpoint in 0..2 {
         api.client.sql("UPDATE workflow SET next_run_at = now()").await;
-        let doomed = Worker::doomed(api.client.db.clone(), http(), checkpoint);
+        let doomed = Worker::doomed(api.client.db.clone(), http(), vault(), checkpoint);
         assert!(matches!(doomed.run_one().await, Err(Stop::Killed)));
         api.wait_for_rollback().await;
         api.drain().await;
