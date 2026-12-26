@@ -47,15 +47,38 @@ Only to public addresses. Your router, other devices, cloud metadata and the ser
 
 Redirects are followed for GET and HEAD, on the same host only, so that your headers do not reach another one.
 
+## Tools of other MCP servers
+The step **MCP tool** uses one tool of another MCP server. Enter its address, press **Connect and show tools**, choose a tool and fill in its arguments. The output has `data`, the answer as JSON or text, and `content`, the unchanged answer.
+
+- A tool can do anything on the other side, so a lost answer makes the step unclear, unless you state that calling it twice does no harm.
+- The rules for addresses and credentials are the same as for HTTP steps.
+- The server must be reachable over Streamable HTTP, in a revision from 2025-03-26 to 2026-07-28. Servers that are started as a local program (stdio), OAuth, and tools that ask a question in between are not supported yet. See [ADR 0013](decisions/0013-mcp-client.md).
+
 ## Logins for other services
-Store a key or password under **Credentials**, choose it in the HTTP step, and allow the workflow to use it. Four kinds exist: a bearer token, a key in a header, a key in the address, and a user name with password. OAuth2 is not there yet.
+Store a key or password under **Credentials**, choose it in the step, and allow the workflow to use it. Four kinds exist: a bearer token, a key in a header, a key in the address, and a user name with password. OAuth2 is not there yet.
 
 What protects the secret:
 - **At rest** it is encrypted with AES-256-GCM. The master key is outside the database and its backups ([ADR 0006](decisions/0006-credential-encryption.md)).
 - **In use** it goes only to the hosts that you named, only over HTTPS, and only from workflows that you allowed. Private hosts in `ALLOWED_PRIVATE_HOSTS` may use plain HTTP. Redirects are not followed.
 - **In runs** you see the request and the name of the credential. If the service repeats the secret in its answer, it is replaced with `[hidden]` before anything is saved. This finds the usual encodings: percent, JSON, Base64 and hexadecimal. It cannot find a secret that the service changed in another way, for example reversed or split.
 
-A key that you type into the address, headers or body is an ordinary value, and runs show it. The permission covers the whole workflow: every HTTP step in it can use the credential, also steps that are added later.
+A key that you type into the address, headers or body is an ordinary value, and runs show it. The permission covers the whole workflow: every HTTP and MCP step in it can use the credential, also steps that are added later.
+
+## Loops
+A **Loop** takes a list, such as `{{ input.jobs }}`, and runs the steps after its output **each** once for every item. For these steps, `input` is the item at first, and `loop.item`, `loop.index` (from 0) and `loop.count` are always there. In a loop inside a loop, `loop.outer` is the outer one. After the last item, the loop continues on its other output with `count` and `results`: for each item in the order of the list, what the last step gave. If an item ended on a branch without a last step, its result is `null`. If the steps of an item end in several branches, its result is an object named by step ID.
+
+- Each item is a small run with its own page, so it can wait, retry and ask you like any run ([ADR 0014](decisions/0014-loops-as-child-runs.md)).
+- One item runs after the other, unless you allow up to 20 at the same time.
+- If an item fails, the open items are stopped and the loop fails. To go on instead, give the step that can fail an `error` output.
+- A step inside the loop can read the steps before the loop, but no step outside can wait for a step inside.
+
+## Running again
+A run that has ended can run again: as a whole, or from any step. From a step, the new run takes over the recorded results of the steps that do not depend on it, and marks them. What you choose runs for real, so its requests are sent again. The page names the steps for which that can do harm.
+
+Approvals are always asked again. You can use the version that ran, or the workflow as it is saved now, for example after you corrected a step. A loop runs again as a whole.
+
+## Workflows as files
+**Export to a file** in the editor saves a workflow as JSON, and **Import a file** on the Workflows page creates one from it, turned off. The file holds everything that is typed into the steps, so look through it before you pass it on. It names the credentials that are needed, without their secrets. On import, a credential with the same name is chosen, but you still have to allow it. A workflow from somebody else can send your data anywhere, so read its steps before you run it.
 
 ## Limits
 | What | Limit |
@@ -63,9 +86,12 @@ A key that you type into the address, headers or body is an ordinary value, and 
 | Steps in a workflow | 200 |
 | Data of one step | 1 MB |
 | Work for one expression | 200,000 units, about a millisecond |
+| Items of one loop | 1,000 |
+| Items of all loops in one run | 10,000 |
+| Loops inside each other | 3 |
 | Delay | 1 second to 30 days |
-| Attempts of an HTTP step | 1 to 10 |
-| Time limit of a request | 1 second to 5 minutes |
+| Attempts of an HTTP or MCP step | 1 to 10 |
+| Time limit of a request, or of an MCP step as a whole | 1 second to 5 minutes |
 | Shortest schedule | Every minute |
 | Circles | Refused |
 
@@ -79,6 +105,7 @@ A key that you type into the address, headers or body is an ordinary value, and 
 | HTTP request | Gives `status`, `headers` and `body` of the answer. JSON is ready to use | the next step |
 | Set data | Builds an object from the listed fields | the next step |
 | Condition | Passes its input on unchanged | `true` or `false` |
+| Loop | Runs the steps after `each` for every item. Gives `count` and `results` | the next step, after all items |
 | Join | Waits for all live branches. Gives an object with one entry for each of them, named by step ID | the next step |
 | Delay | Passes its input on after the time you set | the next step |
 | Approval | Shows a message and its input, then waits for you | `approved` or `rejected` |
@@ -94,6 +121,7 @@ Expressions use the [MiniJinja](https://docs.rs/minijinja/latest/minijinja/synta
 |---|---|
 | `input` | What the previous step passed on |
 | `trigger` | The data of the Start step |
+| `loop` | In a loop: `item`, `index`, `count` and `outer` |
 | `steps.set_1` | The output of a step, by its ID. Only steps that ran exist |
 
 - `{{ input.salary * 12 }}` alone in a field gives a number. `Pays {{ input.salary }}` gives text.

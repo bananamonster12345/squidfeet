@@ -62,6 +62,7 @@ fn application(db: PgPool, address: &str) -> Router {
         started: Instant::now(),
         wake: Arc::default(),
         vault: vault(),
+        http: http(),
         mcp_limiter: Arc::default(),
     })
 }

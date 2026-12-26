@@ -8,11 +8,11 @@ export COMPOSE_PROJECT_NAME=squidfeet-acceptance PORT="${ACCEPTANCE_PORT:-8650}"
 export E2E_URL="http://localhost:$PORT" BACKUP_DIR
 export E2E_SECRET=planted-secret-for-the-acceptance-test
 # HTTP steps may reach the app container, but not the database next to it.
-export ALLOWED_PRIVATE_HOSTS=app E2E_ALLOWED=http://app:8600 E2E_BLOCKED=http://db:5432
+export ALLOWED_PRIVATE_HOSTS=app,tools E2E_TOOLS=http://tools:8000/mcp E2E_ALLOWED=http://app:8600 E2E_BLOCKED=http://db:5432
 BACKUP_DIR=$(mktemp -d)
 master_key=$(mktemp)
 compose() { docker compose --profile tools "$@"; }
-trap 'compose down -v --remove-orphans >/dev/null 2>&1; rm -rf "$BACKUP_DIR" "$master_key"' EXIT
+trap 'docker rm -f squidfeet-acceptance-tools >/dev/null 2>&1; compose down -v --remove-orphans >/dev/null 2>&1; rm -rf "$BACKUP_DIR" "$master_key"' EXIT
 compose down -v --remove-orphans >/dev/null 2>&1
 
 step() { printf '\n== %s\n' "$1"; }
@@ -24,7 +24,12 @@ SETUP_CODE=$(docker compose logs app | sed -n 's/.*Setup code: //p')
 export SETUP_CODE
 
 step 'The interface works'
+# Another MCP server in the same network.
+node_image=$(sed -n 's/^FROM \(node:[^ ]*\).*/\1/p' Dockerfile)
+docker run -d --name squidfeet-acceptance-tools --network "${COMPOSE_PROJECT_NAME}_default" --network-alias tools \
+  -v "$PWD/e2e/mcp-server.mjs:/server.mjs:ro" "$node_image" node /server.mjs 8000 >/dev/null
 npx playwright test -c e2e/playwright.config.ts
+docker rm -f squidfeet-acceptance-tools >/dev/null
 
 step 'A backup is written'
 docker compose exec db psql -U squidfeet -qc "INSERT INTO access_key (user_id, name, key_hash, level) SELECT id, 'old', 'x', 'read' FROM app_user"

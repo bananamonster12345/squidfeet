@@ -8,7 +8,9 @@
 | Automation: schedules, webhooks, HTTP step, retries, error path, stop | Built, in review | Tests below |
 | MCP server: AI apps list, build, run and inspect workflows | Built, in review | Tests below |
 | Encrypted credentials for HTTP steps | Built, in review | Tests below |
-| Rest of phase 2, and 3 to 8 | Not started | [New order](development-roadmap.md) |
+| MCP client: a step uses tools of other MCP servers | Built, in review | Tests below |
+| Loops, replay, import and export | Built, in review | Tests below |
+| Rest of phases 3 and 4, and 5 to 8 | Not started | [New order](development-roadmap.md) |
 
 ## Phase 1 acceptance
 
@@ -67,8 +69,31 @@ Measured on 2026-12-24 in the Docker installation on a small cloud machine: 5 ki
 | An AI app cannot give permission | `wrong_input_is_explained_and_an_ai_app_cannot_give_permission` |
 | Credentials work after a move to a new computer | `scripts/acceptance.sh` restores the backup and the master key, then runs the workflow |
 
+## MCP client acceptance
+
+| Criterion | Proof |
+|---|---|
+| Works with the official server library, in the new and the old protocol, with and without sessions, with JSON and streams | `a_workflow_calls_tools_in_every_protocol_style` |
+| Works with an older server | Checked by hand on 2026-12-26 with the official Python library 1.12.4 from 2025, with and without sessions |
+| A tool that must not repeat is never called twice by itself | `a_tool_whose_answer_was_lost_is_not_called_again_by_itself` |
+| A login goes only where it may, and is hidden | `a_login_goes_only_where_it_may_and_is_hidden` |
+| The editor connects, shows the tools and builds their form | Browser test |
+
+## Loops, replay, import and export acceptance
+
+| Criterion | Proof |
+|---|---|
+| A crash at any point of a loop changes nothing | `a_crash_at_any_point_of_a_loop_changes_nothing` stops the worker at each of the 78 points of a run with a loop in a loop and approvals |
+| Items neither get lost nor run twice with many workers | `many_workers_share_a_nested_loop` |
+| Every step belongs to one level of loops | Random trees in `crates/engine/tests/rules.rs` |
+| Stopping a run stops everything below it | `stopping_a_run_stops_everything_below_it` |
+| Stopping or deleting never blocks the workers | `stopping_and_deleting_never_block_the_workers`, which found two deadlocks while this was built |
+| A corrected step runs again with the old results, and approvals are asked again | `a_corrected_step_runs_again_with_the_old_results` |
+| A file contains no secret, and importing gives no permission | `a_workflow_file_names_credentials_without_secrets` |
+| A person builds a loop, corrects a failed item, repeats the run, and copies the workflow | Browser test |
+
 ## Next
-The MCP client step, then loops, replay, import and export. See the [order](development-roadmap.md).
+The remaining parts of phases 3 and 4, and the career application. See the [order](development-roadmap.md).
 
 ## Open question
 - Request written permission from MyCareersFuture?
@@ -78,6 +103,7 @@ The MCP client step, then loops, replay, import and export. See the [order](deve
 - SmartRecruiters access without a key.
 - Whether Adzuna treats a private dashboard as personal use.
 - Google "Personal" project type with a Gmail scope, end to end.
+- An MCP server on the internet. This development environment cannot reach one.
 - A credential with a real outside service. The tests use a local one.
 - A conversation in which Claude builds a workflow by itself. Claude Desktop and other AI apps.
 - Automated tests on Windows and macOS, on ARM processors, and behind a reverse proxy.

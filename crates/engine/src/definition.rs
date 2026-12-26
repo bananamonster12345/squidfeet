@@ -1,11 +1,13 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::{cron, expression};
 
-pub const MAX_NODES: usize = 200;
+pub const MAX_PARALLEL: u32 = 20;
+const MAX_LOOP_DEPTH: usize = 3;
+const MAX_NODES: usize = 200;
 pub const MAX_DELAY_SECONDS: u64 = 30 * 24 * 3600;
 
 /// A workflow as drawn on the canvas. It may be incomplete: [`Definition::problems`] says what is missing.
@@ -164,6 +166,31 @@ pub enum Kind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         credential: Option<String>,
     },
+    /// Runs the steps after `each` once for every item of a list, and then continues on `main`.
+    Loop {
+        /// An expression that gives a list.
+        items: String,
+        /// So many items may be open at the same time.
+        #[serde(default = "one")]
+        parallel: u32,
+    },
+    /// Calls one tool of another MCP server.
+    Mcp {
+        url: String,
+        tool: String,
+        /// An object, whose texts can hold expressions.
+        #[serde(default)]
+        arguments: Map<String, Value>,
+        /// The person states that calling the tool twice does no harm.
+        #[serde(default)]
+        repeatable: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        credential: Option<String>,
+    },
+}
+
+fn one() -> u32 {
+    1
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,6 +257,7 @@ impl Kind {
         match self {
             Self::Condition { .. } => &["true", "false"],
             Self::Approval { .. } => &["approved", "rejected"],
+            Self::Loop { .. } => &["each", "main"],
             _ => &["main"],
         }
     }
@@ -239,6 +267,25 @@ impl Kind {
             self,
             Self::Manual { .. } | Self::Schedule { .. } | Self::Webhook { .. }
         )
+    }
+
+    /// Whether the step talks to another service, so that a second attempt can end differently.
+    pub fn sends(&self) -> bool {
+        matches!(self, Self::Http { .. } | Self::Mcp { .. })
+    }
+
+    pub fn credential_mut(&mut self) -> Option<&mut String> {
+        match self {
+            Self::Http { credential, .. } | Self::Mcp { credential, .. } => credential.as_mut(),
+            _ => None,
+        }
+    }
+
+    pub fn credential(&self) -> Option<&str> {
+        match self {
+            Self::Http { credential, .. } | Self::Mcp { credential, .. } => credential.as_deref(),
+            _ => None,
+        }
     }
 
     fn problem(&self) -> Option<String> {
@@ -261,6 +308,28 @@ impl Kind {
                         let error = expression::check(&Value::from(text.as_str())).err()?;
                         Some(format!("The {what} is not valid: {error}"))
                     })
+            }
+            Self::Loop { items, .. } if items.trim().is_empty() => {
+                Some("Enter the list to go through, such as {{ input.jobs }}.".into())
+            }
+            Self::Loop { parallel, .. } if !(1..=MAX_PARALLEL).contains(parallel) => Some(format!(
+                "Between 1 and {MAX_PARALLEL} items can run at the same time."
+            )),
+            Self::Loop { items, .. } => expression::check(&Value::from(items.as_str()))
+                .err()
+                .map(|e| format!("The list is not valid: {e}")),
+            Self::Mcp { url, .. } if url.trim().is_empty() => {
+                Some("Enter the address of the MCP server.".into())
+            }
+            Self::Mcp { tool, .. } if tool.trim().is_empty() => Some("Choose a tool.".into()),
+            Self::Mcp { url, arguments, .. } => {
+                if let Err(e) = expression::check(&Value::from(url.as_str())) {
+                    return Some(format!("The address is not valid: {e}"));
+                }
+                arguments.iter().find_map(|(name, value)| {
+                    let error = expression::check(value).err()?;
+                    Some(format!("The argument “{name}” is not valid: {error}"))
+                })
             }
             Self::Set { fields } => {
                 let mut names = HashSet::new();
@@ -321,6 +390,95 @@ impl Definition {
         self.edges.iter().filter(move |e| e.to == id)
     }
 
+    fn loops(&self) -> impl Iterator<Item = &Node> {
+        self.nodes.iter().filter(|n| matches!(n.kind, Kind::Loop { .. }))
+    }
+
+    /// The steps that a loop repeats, including those of loops inside it.
+    pub fn body(&self, id: &str) -> HashSet<&str> {
+        let mut found = HashSet::new();
+        let first = self.edges.iter().filter(|e| e.from == id && e.output == "each");
+        let mut open: Vec<&str> = first.map(|e| e.to.as_str()).collect();
+        while let Some(next) = open.pop() {
+            if found.insert(next) {
+                open.extend(
+                    self.edges
+                        .iter()
+                        .filter(|e| e.from == next)
+                        .map(|e| e.to.as_str()),
+                );
+            }
+        }
+        found
+    }
+
+    /// The part that one run goes through: the steps outside of all loops, or the steps that one loop
+    /// repeats, without those of loops inside it. The loop step then stands for the start, which gives the item.
+    pub fn level(&self, of_loop: Option<&str>) -> Self {
+        let mut inside: HashSet<&str> = match of_loop {
+            None => self.nodes.iter().map(|n| n.id.as_str()).collect(),
+            Some(id) => self.body(id),
+        };
+        let inner: Vec<&str> = self
+            .loops()
+            .map(|n| n.id.as_str())
+            .filter(|id| inside.contains(id))
+            .collect();
+        for id in inner {
+            for repeated in self.body(id) {
+                inside.remove(repeated);
+            }
+        }
+        let is_start = |id: &str| of_loop == Some(id);
+        let mut part = self.clone();
+        part.nodes
+            .retain(|n| inside.contains(n.id.as_str()) || is_start(&n.id));
+        part.edges.retain(|e| {
+            inside.contains(e.to.as_str())
+                && (inside.contains(e.from.as_str()) || (is_start(&e.from) && e.output == "each"))
+        });
+        part
+    }
+
+    /// The last steps of a part. Their output is the result of an item.
+    pub fn ends(&self) -> Vec<&str> {
+        let ids = self.nodes.iter().map(|n| n.id.as_str());
+        ids.filter(|id| !self.edges.iter().any(|e| e.from == *id))
+            .collect()
+    }
+
+    fn check_loops(&self, mut add: impl FnMut(Option<&str>, String)) {
+        for node in self.loops() {
+            let body = self.body(&node.id);
+            if body.is_empty() {
+                add(
+                    Some(&node.id),
+                    "Connect a step to “each”. It runs once for every item.".into(),
+                );
+            }
+            for edge in self.edges.iter().filter(|e| body.contains(e.to.as_str())) {
+                let from_loop = edge.from == node.id && edge.output == "each";
+                if !from_loop && !body.contains(edge.from.as_str()) {
+                    let message = format!(
+                        "The loop “{}” repeats this step, so nothing outside of the loop can lead to it.",
+                        node.name
+                    );
+                    add(Some(&edge.to), message);
+                }
+            }
+            let around = self
+                .loops()
+                .filter(|l| self.body(&l.id).contains(node.id.as_str()))
+                .count();
+            if around >= MAX_LOOP_DEPTH {
+                add(
+                    Some(&node.id),
+                    format!("At most {MAX_LOOP_DEPTH} loops can be inside each other."),
+                );
+            }
+        }
+    }
+
     /// An empty list means that the workflow can run.
     pub fn problems(&self) -> Vec<Problem> {
         let mut found = Vec::new();
@@ -377,6 +535,9 @@ impl Definition {
         }
 
         let cyclic = self.on_cycles();
+        if cyclic.is_empty() {
+            self.check_loops(&mut add);
+        }
         for node in &self.nodes {
             let id = Some(node.id.as_str());
             if let Some(problem) = node.kind.problem() {
@@ -385,7 +546,7 @@ impl Definition {
             if let Some(problem) = node.policy.problem() {
                 add(id, problem.into());
             }
-            if node.policy.attempts > 1 && !matches!(node.kind, Kind::Http { .. }) {
+            if node.policy.attempts > 1 && !node.kind.sends() {
                 add(
                     id,
                     "This step gives the same result each time, so repeating it cannot help.".into(),

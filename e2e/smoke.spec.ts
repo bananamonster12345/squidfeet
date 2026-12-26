@@ -415,6 +415,118 @@ test.describe('new install', () => {
     // The workflow stays, because the restored installation runs it again.
   });
 
+  test('a step uses a tool of another MCP server', async ({ page }) => {
+    await signIn(page, PASSWORD);
+    await page.getByRole('link', { name: 'Workflows', exact: true }).click();
+    await page.getByLabel('Name').fill('Uses a tool');
+    await page.getByRole('button', { name: 'Create workflow' }).click();
+    const canvas = page.getByRole('region', { name: 'Canvas' });
+    const panel = page.getByRole('complementary', { name: 'Step settings' });
+    await canvas.locator('[data-id="start"]').click();
+    await panel.getByLabel('Input data').fill('{ "city": "Singapore" }');
+    await page.getByRole('group', { name: 'Add a step' }).getByRole('button', { name: 'MCP tool' }).click();
+    const connect = panel.getByRole('button', { name: 'Connect and show tools' });
+    await panel.getByLabel('Address of the MCP server').fill(process.env.E2E_BLOCKED!);
+    await connect.click();
+    await expect(panel.getByRole('alert')).toContainText('ALLOWED_PRIVATE_HOSTS');
+    await panel.getByLabel('Address of the MCP server').fill(process.env.E2E_TOOLS!);
+    await connect.click();
+    await panel.getByRole('combobox', { name: 'Tool' }).selectOption('Search jobs');
+    await panel.getByLabel('city', { exact: true }).fill('{{ input.city }}');
+    await panel.getByLabel('limit (optional)').fill('two');
+    await expect(panel.getByText('Enter a value of the type integer')).toBeVisible();
+    await panel.getByLabel('limit (optional)').fill('2');
+    await shot(page, 'mcp-step');
+    await page.getByRole('button', { name: 'Save and run' }).click();
+    await expect(page.locator('main header').getByText('Done')).toBeVisible();
+    await canvas.locator('[data-id="mcp_1"]').click();
+    const details = page.getByRole('complementary', { name: 'Step details' });
+    await expect(details.getByLabel('Output')).toContainText('"title": "Engineer 2"');
+    await expect(details.getByLabel('Output')).toContainText('"city": "Singapore"');
+    await shot(page, 'mcp-step-run');
+    await page.getByRole('link', { name: 'Edit workflow' }).click();
+    page.once('dialog', (d) => d.accept());
+    await page.getByRole('button', { name: 'Delete' }).click();
+    await expect(page.getByRole('link', { name: 'Uses a tool' })).toHaveCount(0);
+  });
+
+  test('a loop runs once for each item, a run is repeated, and a workflow is copied as a file', async ({ page }) => {
+    await signIn(page, PASSWORD);
+    await page.getByRole('link', { name: 'Workflows', exact: true }).click();
+    await page.getByLabel('Name').fill('Rate each job');
+    await page.getByRole('button', { name: 'Create workflow' }).click();
+    const canvas = page.getByRole('region', { name: 'Canvas' });
+    const node = (id: string) => canvas.locator(`[data-id="${id}"]`);
+    const panel = page.getByRole('complementary', { name: 'Step settings' });
+    const details = page.getByRole('complementary', { name: 'Step details' });
+    const status = page.locator('main header');
+    const add = (name: string) => page.getByRole('group', { name: 'Add a step' }).getByRole('button', { name }).click();
+    await node('start').click();
+    await panel.getByLabel('Input data').fill('[{ "title": "Engineer", "pay": 6000 }, { "title": "Analyst" }, { "title": "Designer", "pay": 5000 }]');
+    await add('Loop');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(panel.getByRole('alert')).toContainText('Connect a step to “each”');
+    await panel.getByLabel('List').fill('{{ input }}');
+    await add('Set data');
+    await expect(panel.getByText('loop.index', { exact: true })).toBeVisible();
+    await panel.getByLabel('Name of field 1').fill('text');
+    await panel.getByLabel('Value of field 1').fill('{{ loop.index + 1 }}. {{ input.title }}: {{ input.pay * 12 }}');
+    await node('loop_1').click();
+    await add('Approval');
+    await panel.getByLabel('Question').fill('Keep {{ input.count }} jobs?');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+    await shot(page, 'loop-editor');
+    const editor = page.url();
+
+    // The second job has no pay.
+    await page.getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(status.getByText('Failed')).toBeVisible();
+    await expect(details.getByRole('alert')).toContainText('Item 2 of 3: Field “text”');
+    await details.getByRole('link', { name: 'Item 2' }).click();
+    await expect(page.getByRole('link', { name: 'Item 2 of “Loop”, go up' })).toBeVisible();
+    await expect(details.getByLabel('Input')).toContainText('Analyst');
+    await expect(canvas.locator('.react-flow__node')).toHaveCount(2);
+    await page.getByRole('link', { name: 'go up' }).click();
+    const failed = page.url();
+
+    await page.goto(editor);
+    await node('set_1').click();
+    await panel.getByLabel('Value of field 1').fill('{{ loop.index + 1 }}. {{ input.title }}: {{ input.pay | default(0) * 12 }}');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+    await page.goto(failed);
+    await details.getByRole('button', { name: 'Run again from here' }).click();
+    await details.getByLabel('Use the workflow as it is saved now').check();
+    await shot(page, 'run-again');
+    await details.getByRole('button', { name: 'Start the new run' }).click();
+    await expect(details.getByText('Keep 3 jobs?')).toBeVisible();
+    await expect(details.getByLabel('Data that continues')).toContainText('2. Analyst: 0');
+    await details.getByRole('button', { name: 'Approve' }).click();
+    await expect(status.getByText('Done')).toBeVisible();
+    await node('start').click();
+    await expect(details).toContainText('taken over from the earlier run');
+    await node('set_1').click();
+    await expect(details.getByRole('link', { name: 'Item 3' })).toContainText('Done');
+    await shot(page, 'loop-run');
+
+    await page.getByRole('link', { name: 'Edit workflow' }).click();
+    const waiting = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Export to a file' }).click();
+    const download = await waiting;
+    expect(download.suggestedFilename()).toBe('Rate-each-job.squidfeet.json');
+    const file = await download.path();
+    await page.getByRole('link', { name: 'Workflows', exact: true }).click();
+    await page.getByLabel('Workflow file').setInputFiles({ name: 'other.json', mimeType: 'application/json', buffer: Buffer.from('{}') });
+    await expect(page.getByRole('alert')).toHaveText('This is not a workflow file of Squidfeet.');
+    await page.getByLabel('Workflow file').setInputFiles(file);
+    await expect(page.getByRole('heading', { name: 'Ready to run', exact: true })).toBeVisible();
+    expect(page.url()).not.toBe(editor);
+    await expect(canvas.locator('.react-flow__node')).toHaveCount(4);
+    await page.getByRole('link', { name: 'Workflows', exact: true }).click();
+    await expect(page.getByRole('link', { name: 'Rate each job' })).toHaveCount(2);
+  });
+
   test('change the name and password, and end another session', async ({ page, browser }) => {
     const other = await browser.newPage();
     await signIn(other, PASSWORD);

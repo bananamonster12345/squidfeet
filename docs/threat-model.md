@@ -52,6 +52,7 @@ Status: accepted, 2026-12-23. Method: assets, trust boundaries, then threats wit
 | T16 | Text in a run misleads an AI app that uses the MCP server | Three levels of access keys. No tool can approve, decide or delete. Each change is logged with the key. A key that can build remains powerful, see [mcp.md](mcp.md) | `a_key_allows_only_its_level` | MCP |
 | T17 | An access key is stolen, or a website uses the MCP server | Only hashes are stored, keys stay out of the log, deletion works at once. The browser login does not count, and a foreign Origin or Host is refused | `only_a_valid_key_opens_the_server` | MCP |
 | T18 | Somebody with a browser session or database access sends a stored secret to their own host | The secret must be entered again to change a host. Hosts are bound to the ciphertext. No redirects, HTTPS only | `a_credential_needs_permission_and_the_right_host`, `a_changed_or_swapped_record_is_not_used` | Credentials |
+| T19 | A hostile MCP server misleads with its descriptions, floods with data, or claims that a tool is harmless | The graph fixes which tool is called. Size and time limits. Its hints are ignored. Its texts are shown as plain text | `mcp_client.rs`, `a_tool_whose_answer_was_lost_is_not_called_again_by_itself` | MCP client |
 
 ## Not protected against
 

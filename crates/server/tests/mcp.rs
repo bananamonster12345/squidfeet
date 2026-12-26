@@ -218,7 +218,7 @@ async fn a_key_allows_only_its_level(db: PgPool) {
         let (ok, answer) = tool(&api, &key, "update_workflow", arguments).await;
         assert_eq!(ok, level == "build", "{answer}");
     }
-    assert_eq!(counts, [8, 10, 14]);
+    assert_eq!(counts, [8, 11, 16]);
     // Nothing that needs a person, or that cannot be undone, has a tool.
     let key = key(&api, "build").await;
     let list = send(&api, &key, &[], message("tools/list", json!({}))).await;
@@ -231,6 +231,32 @@ async fn a_key_allows_only_its_level(db: PgPool) {
             "{name}"
         );
     }
+}
+
+#[sqlx::test]
+async fn an_ai_app_finds_the_item_that_failed_and_runs_again(db: PgPool) {
+    let api = Api::new(db).await;
+    let key = key(&api, "run").await;
+    let workflow = api
+        .workflow(
+            json!([
+                ["start", "manual", { "input": [{ "n": 1 }, {}] }],
+                ["all", "loop", { "items": "{{ input }}" }],
+                ["one", "set", { "fields": [{ "name": "v", "value": "{{ input.n }}" }] }],
+            ]),
+            json!([["start", "main", "all"], ["all", "each", "one"]]),
+        )
+        .await;
+    let run = api.start(&workflow).await;
+    api.drain().await;
+    let (_, found) = tool(&api, &key, "get_run", json!({ "run": run })).await;
+    assert_eq!(found["items"].as_array().unwrap().len(), 1, "{found}");
+    let (_, item) = tool(&api, &key, "get_run", json!({ "run": found["items"][0]["run"] })).await;
+    assert!(item["steps"][0]["error"].as_str().unwrap().contains("Field “v”"));
+
+    let arguments = json!({ "run": run, "from": "all", "waitSeconds": 0 });
+    let (ok, new) = tool(&api, &key, "replay_run", arguments).await;
+    assert!(ok && new["run"]["replayOf"] == run.as_str(), "{new}");
 }
 
 #[sqlx::test]
@@ -280,7 +306,7 @@ async fn the_official_client_builds_and_runs_a_workflow(db: PgPool) {
         },
     ] {
         let client = connect(&address, &key, lifecycle).await;
-        assert_eq!(client.list_all_tools().await.unwrap().len(), 14);
+        assert_eq!(client.list_all_tools().await.unwrap().len(), 16);
         let guide = use_tool(&client, "workflow_guide", json!({})).await;
         assert!(guide.as_str().unwrap().contains("## Expressions"));
 
