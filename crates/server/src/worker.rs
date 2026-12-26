@@ -122,10 +122,13 @@ impl Worker {
     /// Runs queued steps. Several of these can work at the same time.
     pub async fn run_forever(self) {
         loop {
+            // Listen before looking, or a step that becomes due in between would go unnoticed.
+            let mut news = std::pin::pin!(self.wake.notified());
+            news.as_mut().enable();
             match self.run_step().await {
                 Ok(true) => {}
                 // The timeout is a safety net. The keeper reports everything that becomes due.
-                Ok(false) => drop(tokio::time::timeout(Duration::from_secs(5), self.wake.notified()).await),
+                Ok(false) => drop(tokio::time::timeout(Duration::from_secs(5), news).await),
                 Err(err) => {
                     tracing::error!(?err, "the worker could not continue, trying again");
                     tokio::time::sleep(Duration::from_secs(2)).await;

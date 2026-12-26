@@ -275,8 +275,10 @@ async fn branches_overlap_in_time(db: PgPool) {
         )
         .await;
     let begin = Instant::now();
-    let mut workers = vec![tokio::spawn(api.worker().keep_forever())];
-    workers.extend((0..2).map(|_| tokio::spawn(api.worker().run_forever())));
+    // Clones, so that they wake each other as in the server.
+    let worker = api.worker();
+    let mut workers = vec![tokio::spawn(worker.clone().keep_forever())];
+    workers.extend((0..2).map(|_| tokio::spawn(worker.clone().run_forever())));
     let id = api.start(&workflow).await;
     while api.run(&id).await["run"]["status"] != "succeeded" {
         assert!(begin.elapsed() < Duration::from_secs(10));
