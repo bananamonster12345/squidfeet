@@ -4,12 +4,15 @@ import '@fontsource/ibm-plex-sans/latin-500.css';
 import '@fontsource/ibm-plex-sans/latin-600.css';
 import './styles.css';
 import { QueryCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { createRootRoute, createRoute, createRouter, Link, RouterProvider } from '@tanstack/react-router';
+import { createRootRoute, createRoute, createRouter, lazyRouteComponent, Link, type RouteComponent, RouterProvider } from '@tanstack/react-router';
 import { createRoot } from 'react-dom/client';
 import { ApiError } from './api.ts';
 import { Activity } from './pages/Activity.tsx';
+import { Credentials } from './pages/Credentials.tsx';
 import { Overview } from './pages/Overview.tsx';
+import { Runs } from './pages/Runs.tsx';
 import { Settings } from './pages/Settings.tsx';
+import { Workflows } from './pages/Workflows.tsx';
 import { Shell } from './Shell.tsx';
 
 const client: QueryClient = new QueryClient({
@@ -29,8 +32,14 @@ const root = createRootRoute({
     </div>
   ),
 });
-const page = (path: string, component: () => React.ReactNode) => createRoute({ getParentRoute: () => root, path, component });
-const router = createRouter({ routeTree: root.addChildren([page('/', Overview), page('/activity', Activity), page('/settings', Settings)]) });
+const page = (path: string, component: RouteComponent) => createRoute({ getParentRoute: () => root, path, component });
+// The canvas library is large, so it is loaded with the first page that needs it.
+const Editor = lazyRouteComponent(() => import('./pages/Editor.tsx'), 'Editor');
+const RunView = lazyRouteComponent(() => import('./pages/Run.tsx'), 'RunView');
+const router = createRouter({ routeTree: root.addChildren([
+  page('/', Overview), page('/workflows', Workflows), page('/workflows/$id', Editor), page('/runs', Runs), page('/runs/$id', RunView),
+  page('/credentials', Credentials), page('/activity', Activity), page('/settings', Settings),
+]) });
 
 createRoot(document.getElementById('root')!).render(
   <QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>,

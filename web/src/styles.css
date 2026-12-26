@@ -21,7 +21,7 @@
 }
 
 @layer base {
-  html { background: var(--color-ground); color: var(--color-ink); font-family: var(--font-sans); font-size: 15px; }
+  html { color-scheme: dark; background: var(--color-ground); color: var(--color-ink); font-family: var(--font-sans); font-size: 15px; }
   :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
   button { cursor: pointer; }
   button:disabled { cursor: not-allowed; }
@@ -31,3 +31,22 @@
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
+
+.react-flow {
+  --xy-background-color: var(--color-ground);
+  --xy-background-pattern-color: var(--color-line);
+  --xy-edge-stroke: var(--color-field);
+  --xy-edge-stroke-selected: var(--color-accent);
+  --xy-connectionline-stroke: var(--color-accent);
+  --xy-handle-background-color: var(--color-ground);
+  --xy-attribution-background-color: transparent;
+}
+.react-flow__handle { width: 11px; height: 11px; border: 1.5px solid var(--color-dim); border-radius: 50%; }
+.react-flow__handle.connectable:hover { background: var(--color-accent); }
+.react-flow__controls { border: 1px solid var(--color-line); border-radius: var(--radius-md); background: var(--color-panel); }
+.react-flow__controls-button { width: 30px; height: 30px; border-radius: var(--radius-sm); }
+.react-flow__controls-button:hover { background: var(--color-raised); }
+.react-flow__attribution, .react-flow__attribution a { color: var(--color-dim); }
+.react-flow__node:focus-visible { border-radius: var(--radius-md); }
+.react-flow__edge.taken .react-flow__edge-path { stroke: var(--color-ok); }
+.react-flow__edge.idle .react-flow__edge-path { stroke-dasharray: 4 4; }

@@ -8,6 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use sqlx::PgPool;
+use tokio::sync::Notify;
 use tower::ServiceExt;
 use tower_http::services::{ServeDir, ServeFile};
 use tracing::Instrument;
@@ -16,8 +17,12 @@ use uuid::Uuid;
 use crate::{
     auth,
     config::PublicAddress,
+    credentials,
     error::{AppError, REQUEST_ID, Result},
-    system,
+    http::Http,
+    keys, mcp, mcp_client, replay, system, transfer, triggers,
+    vault::Vault,
+    workflows,
 };
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -29,6 +34,11 @@ pub struct App {
     pub setup_code: Arc<str>,
     pub web_dir: Option<Arc<PathBuf>>,
     pub started: Instant,
+    /// Tells the workers that a step may be due.
+    pub wake: Arc<Notify>,
+    pub vault: Vault,
+    pub http: Http,
+    pub mcp_limiter: Arc<mcp::Limiter>,
 }
 
 /// The address of the direct connection. Forwarding headers are not trusted, because anyone can send them.
@@ -52,6 +62,14 @@ pub fn router(app: App) -> Router {
     Router::new()
         .merge(auth::routes())
         .merge(system::routes())
+        .merge(workflows::routes())
+        .merge(replay::routes())
+        .merge(transfer::routes())
+        .merge(triggers::routes())
+        .merge(credentials::routes())
+        .merge(keys::routes())
+        .merge(mcp::routes())
+        .merge(mcp_client::routes())
         .fallback(web_page)
         .method_not_allowed_fallback(async || {
             AppError::new(
@@ -72,6 +90,13 @@ async fn guard(State(app): State<App>, req: Request, next: Next) -> Response {
     let (method, path) = (req.method().clone(), req.uri().path().to_owned());
     let ip = client_ip(req.extensions().get());
     let is_api = path.starts_with("/api/");
+    let is_hook = path.starts_with(triggers::HOOKS);
+    // The rest of a webhook address is a secret, so it must not reach the log.
+    let logged = if is_hook {
+        format!("{}…", triggers::HOOKS)
+    } else {
+        path.clone()
+    };
     let span = tracing::info_span!("request", %id);
 
     let work = async {
@@ -79,9 +104,13 @@ async fn guard(State(app): State<App>, req: Request, next: Next) -> Response {
             Ok(()) => next.run(req).await,
             Err(refused) => refused.into_response(),
         };
-        add_headers(response.headers_mut(), is_api, app.public.secure);
+        add_headers(
+            response.headers_mut(),
+            is_api || is_hook || path == mcp::PATH,
+            app.public.secure,
+        );
         let ms = start.elapsed().as_secs_f64() * 1000.0;
-        tracing::info!(%method, path, status = response.status().as_u16(), ms, ip, "request");
+        tracing::info!(%method, path = logged, status = response.status().as_u16(), ms, ip, "request");
         response
     };
     REQUEST_ID.scope(id, work).instrument(span).await
@@ -99,7 +128,13 @@ fn check_address(public: &PublicAddress, method: &Method, path: &str, headers: &
         ));
     }
     // Every state change must come from our own pages. A missing Origin is refused, not trusted.
-    if !matches!(*method, Method::GET | Method::HEAD) && !public.origins.contains(value(header::ORIGIN)) {
+    // Webhooks come from other servers, and their secret address replaces this check.
+    // Programs that use the MCP server send no Origin. A browser always sends it, so a wrong one is refused.
+    let origin = value(header::ORIGIN);
+    let exempt = path.starts_with(triggers::HOOKS)
+        || matches!(*method, Method::GET | Method::HEAD)
+        || (path == mcp::PATH && !headers.contains_key(header::ORIGIN));
+    if !exempt && !public.origins.contains(origin) {
         return Err(AppError::new(
             StatusCode::FORBIDDEN,
             "wrong_origin",

@@ -11,11 +11,11 @@ The first build compiles the server and takes a few minutes. Later ones reuse mo
 
 The log shows a setup code. Open http://localhost:8600, enter the code and create the owner account. The code proves that you control the server, so nobody else on the network can claim it first. It changes on every start until an account exists.
 
-The database password is random. It is created on the first start and kept in the `secrets` volume. You never need to type it.
+The database password is random. It is created on the first start and kept in the `secrets` volume. You never need to type it. The master key, which encrypts your credentials, is created the same way in the `master-key` volume. **[Save a copy of it](backup.md#save-the-master-key-once) when you store your first credential.** `docker compose down -v` deletes both volumes.
 
 ## Settings
 
-Copy `.env.example` to `.env` to change the port, address, backup folder or log level. Then run `docker compose up -d`.
+Copy `.env.example` to `.env` to change the port, address, backup folder, log level, the private hosts that HTTP steps may reach, or how long runs are kept. Then run `docker compose up -d`.
 
 ### Use from another device
 
@@ -25,13 +25,16 @@ To allow other devices, put a reverse proxy with HTTPS in front, such as Caddy, 
 
 If you set `BIND_ADDRESS=0.0.0.0` without HTTPS, your password crosses the network unencrypted.
 
+### Webhooks from the internet
+A webhook address starts with `PUBLIC_URL`, and the app refuses requests under any other name. A service on the internet can reach it only if your reverse proxy lets it in. If you want to expose nothing else, let the proxy pass only addresses that start with `/hooks/`.
+
 ## Forgotten password
 
 ```sh
 docker compose exec app /squidfeet reset-password
 ```
 
-This prints a new random password, ends every session and clears the attempt limit.
+This prints a new random password, ends every session and clears the attempt limit. Access keys of AI apps keep working. If somebody else may have had your password, also check them under Settings.
 
 ## Update
 
@@ -64,7 +67,8 @@ npm run typecheck && npm test && npm run licences
 Each server test creates its own database. To run the app, use two terminals. The interface reloads by itself:
 
 ```sh
-DATABASE_URL=postgres://postgres:postgres@127.0.0.1:55432/postgres PUBLIC_URL=http://localhost:8601 cargo run
+openssl rand -hex 32 > ../squidfeet-dev-key      # once
+MASTER_KEY_FILE=../squidfeet-dev-key DATABASE_URL=postgres://postgres:postgres@127.0.0.1:55432/postgres PUBLIC_URL=http://localhost:8601 cargo run
 npm run dev        # then open http://localhost:8601
 ```
 
