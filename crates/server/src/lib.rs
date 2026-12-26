@@ -7,6 +7,7 @@ mod error;
 pub mod http;
 pub mod keys;
 pub mod mcp;
+pub mod mcp_client;
 mod password;
 pub mod sessions;
 pub mod system;

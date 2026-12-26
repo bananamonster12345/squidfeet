@@ -47,15 +47,22 @@ Only to public addresses. Your router, other devices, cloud metadata and the ser
 
 Redirects are followed for GET and HEAD, on the same host only, so that your headers do not reach another one.
 
+## Tools of other MCP servers
+The step **MCP tool** uses one tool of another MCP server. Enter its address, press **Connect and show tools**, choose a tool and fill in its arguments. The output has `data`, the answer as JSON or text, and `content`, the unchanged answer.
+
+- A tool can do anything on the other side, so a lost answer makes the step unclear, unless you state that calling it twice does no harm.
+- The rules for addresses and credentials are the same as for HTTP steps.
+- The server must be reachable over Streamable HTTP, in a revision from 2025-03-26 to 2026-07-28. Servers that are started as a local program (stdio), OAuth, and tools that ask a question in between are not supported yet. See [ADR 0013](decisions/0013-mcp-client.md).
+
 ## Logins for other services
-Store a key or password under **Credentials**, choose it in the HTTP step, and allow the workflow to use it. Four kinds exist: a bearer token, a key in a header, a key in the address, and a user name with password. OAuth2 is not there yet.
+Store a key or password under **Credentials**, choose it in the step, and allow the workflow to use it. Four kinds exist: a bearer token, a key in a header, a key in the address, and a user name with password. OAuth2 is not there yet.
 
 What protects the secret:
 - **At rest** it is encrypted with AES-256-GCM. The master key is outside the database and its backups ([ADR 0006](decisions/0006-credential-encryption.md)).
 - **In use** it goes only to the hosts that you named, only over HTTPS, and only from workflows that you allowed. Private hosts in `ALLOWED_PRIVATE_HOSTS` may use plain HTTP. Redirects are not followed.
 - **In runs** you see the request and the name of the credential. If the service repeats the secret in its answer, it is replaced with `[hidden]` before anything is saved. This finds the usual encodings: percent, JSON, Base64 and hexadecimal. It cannot find a secret that the service changed in another way, for example reversed or split.
 
-A key that you type into the address, headers or body is an ordinary value, and runs show it. The permission covers the whole workflow: every HTTP step in it can use the credential, also steps that are added later.
+A key that you type into the address, headers or body is an ordinary value, and runs show it. The permission covers the whole workflow: every HTTP and MCP step in it can use the credential, also steps that are added later.
 
 ## Limits
 | What | Limit |
@@ -64,8 +71,8 @@ A key that you type into the address, headers or body is an ordinary value, and 
 | Data of one step | 1 MB |
 | Work for one expression | 200,000 units, about a millisecond |
 | Delay | 1 second to 30 days |
-| Attempts of an HTTP step | 1 to 10 |
-| Time limit of a request | 1 second to 5 minutes |
+| Attempts of an HTTP or MCP step | 1 to 10 |
+| Time limit of a request, or of an MCP step as a whole | 1 second to 5 minutes |
 | Shortest schedule | Every minute |
 | Circles | Refused |
 

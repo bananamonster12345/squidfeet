@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::{cron, expression};
 
@@ -164,6 +164,19 @@ pub enum Kind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         credential: Option<String>,
     },
+    /// Calls one tool of another MCP server.
+    Mcp {
+        url: String,
+        tool: String,
+        /// An object, whose texts can hold expressions.
+        #[serde(default)]
+        arguments: Map<String, Value>,
+        /// The person states that calling the tool twice does no harm.
+        #[serde(default)]
+        repeatable: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        credential: Option<String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -241,6 +254,18 @@ impl Kind {
         )
     }
 
+    /// Whether the step talks to another service, so that a second attempt can end differently.
+    pub fn sends(&self) -> bool {
+        matches!(self, Self::Http { .. } | Self::Mcp { .. })
+    }
+
+    pub fn credential(&self) -> Option<&str> {
+        match self {
+            Self::Http { credential, .. } | Self::Mcp { credential, .. } => credential.as_deref(),
+            _ => None,
+        }
+    }
+
     fn problem(&self) -> Option<String> {
         match self {
             Self::Manual { .. } | Self::Webhook { .. } | Self::Join {} => None,
@@ -261,6 +286,19 @@ impl Kind {
                         let error = expression::check(&Value::from(text.as_str())).err()?;
                         Some(format!("The {what} is not valid: {error}"))
                     })
+            }
+            Self::Mcp { url, .. } if url.trim().is_empty() => {
+                Some("Enter the address of the MCP server.".into())
+            }
+            Self::Mcp { tool, .. } if tool.trim().is_empty() => Some("Choose a tool.".into()),
+            Self::Mcp { url, arguments, .. } => {
+                if let Err(e) = expression::check(&Value::from(url.as_str())) {
+                    return Some(format!("The address is not valid: {e}"));
+                }
+                arguments.iter().find_map(|(name, value)| {
+                    let error = expression::check(value).err()?;
+                    Some(format!("The argument “{name}” is not valid: {error}"))
+                })
             }
             Self::Set { fields } => {
                 let mut names = HashSet::new();
@@ -385,7 +423,7 @@ impl Definition {
             if let Some(problem) = node.policy.problem() {
                 add(id, problem.into());
             }
-            if node.policy.attempts > 1 && !matches!(node.kind, Kind::Http { .. }) {
+            if node.policy.attempts > 1 && !node.kind.sends() {
                 add(
                     id,
                     "This step gives the same result each time, so repeating it cannot help.".into(),

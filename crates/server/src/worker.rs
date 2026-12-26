@@ -20,9 +20,9 @@ use std::{
 };
 
 use engine::{
-    definition::{Definition, Kind},
+    definition::{Definition, Kind, Node},
     schedule::{Progress, advance, live_sources},
-    step::{Outcome, Request, has_null_character, run},
+    step::{Outcome, Request, ToolCall, has_null_character, run},
 };
 use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, PgPool};
@@ -32,7 +32,7 @@ use uuid::Uuid;
 use crate::{
     credentials::{self, Login},
     http::{Delivery, Failure, Http},
-    triggers,
+    mcp_client, triggers,
     vault::Vault,
 };
 
@@ -309,33 +309,15 @@ impl Worker {
 
         let result = match result {
             Ok(Outcome::Send(request)) => {
-                let limit = Duration::from_secs(step.policy.timeout_seconds);
-                let login = self.login(*execution, &request).await?;
-                let name = login
-                    .as_ref()
-                    .ok()
-                    .and_then(Option::as_ref)
-                    .map(|l| l.name.as_str());
-                let trace = describe(&request, name);
-                if !self
-                    .announce(&claim, limit, login.is_ok() && !request.repeatable, &trace)
-                    .await?
-                {
-                    return Ok(());
+                match self.exchange(&claim, step, Outgoing::Request(request)).await? {
+                    Some(answer) => answer,
+                    None => return Ok(()),
                 }
-                self.checkpoint()?;
-                let answer = match login {
-                    Ok(login) => {
-                        let key = format!("{execution}-{node}");
-                        self.http.send(&request, login.as_ref(), &key, limit).await
-                    }
-                    Err(refused) => Err(refused),
-                };
-                self.checkpoint()?;
-                answer
-                    .map(Done::Data)
-                    .map_err(|failure| (Some(request.repeatable), failure))
             }
+            Ok(Outcome::Call(call)) => match self.exchange(&claim, step, Outgoing::Call(call)).await? {
+                Some(answer) => answer,
+                None => return Ok(()),
+            },
             Ok(other) => Ok(Done::Outcome(other)),
             Err(error) => Err((None, Failure::permanent(error))),
         };
@@ -375,7 +357,9 @@ impl Worker {
                     Done::Outcome(Outcome::Ask { message, data }) => {
                         wait(&mut tx, *execution, node, data, None, Some(message)).await?;
                     }
-                    Done::Outcome(Outcome::Send(_)) => unreachable!("requests were sent above"),
+                    Done::Outcome(Outcome::Send(_) | Outcome::Call(_)) => {
+                        unreachable!("requests were sent above")
+                    }
                 }
             }
             Err((Some(false), failure)) if failure.delivery == Delivery::Unknown => {
@@ -421,6 +405,49 @@ impl Worker {
         Ok(())
     }
 
+    /// Talks to another service, once. Returns nothing if the step no longer belongs to this worker.
+    /// The answer comes with whether asking again does no harm.
+    async fn exchange(
+        &self,
+        claim: &Claim,
+        step: &Node,
+        what: Outgoing,
+    ) -> Result<Option<Result<Done, (Option<bool>, Failure)>>, Stop> {
+        let limit = Duration::from_secs(step.policy.timeout_seconds);
+        let (url, credential, repeatable) = match &what {
+            Outgoing::Request(r) => (&r.url, r.credential.as_deref(), r.repeatable),
+            Outgoing::Call(c) => (&c.url, c.credential.as_deref(), c.repeatable),
+        };
+        let login = self.login(claim.execution, credential, url).await?;
+        let name = login
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .map(|l| l.name.as_str());
+        let trace = describe(&what, name);
+        let at_risk = login.is_ok() && !repeatable;
+        if !self.announce(claim, limit, at_risk, &trace).await? {
+            return Ok(None);
+        }
+        self.checkpoint()?;
+        let answer = match (&login, &what) {
+            (Ok(login), Outgoing::Request(request)) => {
+                let key = format!("{}-{}", claim.execution, claim.node);
+                self.http.send(request, login.as_ref(), &key, limit).await
+            }
+            (Ok(login), Outgoing::Call(call)) => {
+                mcp_client::call(&self.http, login.as_ref(), call, limit).await
+            }
+            (Err(_), _) => Err(login.err().expect("matched above")),
+        };
+        self.checkpoint()?;
+        Ok(Some(
+            answer
+                .map(Done::Data)
+                .map_err(|failure| (Some(repeatable), failure)),
+        ))
+    }
+
     /// Records that a request is about to be sent, and extends the lease beyond the time limit. Returns
     /// false if the step no longer belongs to this worker, for example because the run was stopped.
     async fn announce(
@@ -458,12 +485,13 @@ impl Worker {
     async fn login(
         &self,
         execution: Uuid,
-        request: &Request,
+        credential: Option<&str>,
+        url: &str,
     ) -> Result<Result<Option<Login>, Failure>, Stop> {
-        let Some(id) = &request.credential else {
+        let Some(id) = credential else {
             return Ok(Ok(None));
         };
-        Ok(match self.http.check_address(&request.url) {
+        Ok(match self.http.check_address(url) {
             Ok(url) => credentials::open(&self.db, &self.vault, execution, id, &url)
                 .await?
                 .map(Some),
@@ -472,24 +500,38 @@ impl Worker {
     }
 }
 
+enum Outgoing {
+    Request(Request),
+    Call(ToolCall),
+}
+
 /// What the run shows about a request. A long body is cut, because the steps before it hold the data.
-fn describe(request: &Request, credential: Option<&str>) -> Value {
-    let body = request.body.as_ref().map(|body| {
-        let text = body.as_str().map_or_else(|| body.to_string(), str::to_owned);
-        match text.char_indices().nth(10_000) {
-            Some((end, _)) => format!("{}… (cut)", &text[..end]),
-            None => text,
+fn describe(what: &Outgoing, credential: Option<&str>) -> Value {
+    let cut = |text: String| match text.char_indices().nth(10_000) {
+        Some((end, _)) => format!("{}… (cut)", clean(&text[..end])),
+        None => clean(&text),
+    };
+    match what {
+        Outgoing::Request(request) => {
+            let body = request
+                .body
+                .as_ref()
+                .map(|body| cut(body.as_str().map_or_else(|| body.to_string(), str::to_owned)));
+            let headers: Vec<Value> = request
+                .headers
+                .iter()
+                .map(|(name, value)| json!({ "name": clean(name), "value": clean(value) }))
+                .collect();
+            json!({
+                "method": request.method.name(), "url": clean(&request.url), "headers": headers,
+                "body": body, "credential": credential,
+            })
         }
-    });
-    let headers: Vec<Value> = request
-        .headers
-        .iter()
-        .map(|(name, value)| json!({ "name": clean(name), "value": clean(value) }))
-        .collect();
-    json!({
-        "method": request.method.name(), "url": clean(&request.url), "headers": headers,
-        "body": body.as_deref().map(clean), "credential": credential,
-    })
+        Outgoing::Call(call) => json!({
+            "tool": clean(&call.tool), "method": "POST", "url": clean(&call.url), "headers": [],
+            "body": cut(call.arguments.to_string()), "credential": credential,
+        }),
+    }
 }
 
 /// What a step produced.

@@ -33,6 +33,7 @@ A workflow is a graph of steps without circles. It has exactly one start step. D
 | `schedule` (start) | `{"cron": "0 9 * * *", "timezone": "Asia/Singapore"}`, five fields, at most once a minute | `{"scheduledAt": …}` | `main` |
 | `webhook` (start) | `{"sample": {"body": {}, "query": {}, "headers": {}}}`, used for test runs | `{"body", "query", "headers"}` of the request | `main` |
 | `http` | `{"method": "GET", "url": "…", "headers": [{"name": "…", "value": "…"}], "body": "text, usually JSON", "repeatable": false, "credential": "ID, optional"}` | `{"status", "headers", "body"}`, with a JSON body already parsed. A status of 400 or more is a failure | `main` |
+| `mcp` | `{"url": "https://…/mcp", "tool": "…", "arguments": {…}, "repeatable": false, "credential": "ID, optional"}`: calls one tool of another MCP server. Get names and arguments from `list_server_tools` | `{"data", "content"}`. `data` is the answer as JSON, or as text. `content` is the unchanged answer | `main` |
 | `set` | `{"fields": [{"name": "…", "value": any JSON}]}` | An object with these fields | `main` |
 | `condition` | `{"test": "input.salary >= 5000"}`, an expression without braces | Its input | `true`, `false` |
 | `join` | `{}` | An object with the result of each branch that arrived, by step ID | `main` |
@@ -41,15 +42,15 @@ A workflow is a graph of steps without circles. It has exactly one start step. D
 
 - Only a `join` can have several incoming connections. Any output can lead to several steps, which then run at the same time.
 - Any step except the start can have `"policy": {"onError": "continue"}`. It then also has the output `error`, which gives `{"error", "input", "response"}`. Without it, a failure ends the run.
-- `attempts` above 1 is only for `http`.
-- `repeatable: true` states that sending a POST or PATCH twice does no harm. Otherwise, if its answer is lost, the run stops until a person decides. GET, PUT and DELETE are always repeatable.
-- HTTP steps cannot reach private networks, unless the owner allowed the host.
+- `attempts` above 1 is only for `http` and `mcp`.
+- `repeatable: true` states that sending a POST or PATCH, or calling a tool, twice does no harm. Otherwise, if its answer is lost, the run stops until a person decides. GET, PUT and DELETE are always repeatable.
+- Steps cannot reach private networks, unless the owner allowed the host.
 - If a service needs a login, set `credential` to an ID from `list_credentials`. The server adds the secret when it sends the request. A credential works only for its own hosts, and only over https. The owner must allow each workflow to use it: open the workflow, select the step, press “Allow”. Ask them to do that, and to store a missing credential under Credentials.
 - Never put a password, token or key into a workflow, and never ask the owner to tell you one. Everybody who can read the workflow or its runs would see it.
 
 ## Expressions
 
-Text in `set` values, `http` fields and approval messages can contain MiniJinja expressions (like Jinja2): `{{ input.name }}`.
+Text in `set` values, `http` fields, `mcp` arguments and approval messages can contain MiniJinja expressions (like Jinja2): `{{ input.name }}`.
 
 - `input` is what the previous step gave, `trigger` what the start step gave, and `steps.fetch` what the step `fetch` gave.
 - `{{ input.count + 1 }}` alone keeps its type. With other text around it, the result is text.

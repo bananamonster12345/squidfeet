@@ -33,7 +33,7 @@ export function CredentialInput({ workflow, value, onChange }: { workflow: strin
         </div>
       ))}
       {allow.error && <Notice>{allow.error.message}</Notice>}
-      <p className="text-sm text-dim">Never type a key into the address, headers or body, because runs show them. Store it under <Link to="/credentials" className="text-accent hover:underline">Credentials</Link>.</p>
+      <p className="text-sm text-dim">Never type a key into the other fields, because runs show them. Store it under <Link to="/credentials" className="text-accent hover:underline">Credentials</Link>.</p>
     </div>
   );
 }

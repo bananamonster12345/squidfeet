@@ -415,6 +415,41 @@ test.describe('new install', () => {
     // The workflow stays, because the restored installation runs it again.
   });
 
+  test('a step uses a tool of another MCP server', async ({ page }) => {
+    await signIn(page, PASSWORD);
+    await page.getByRole('link', { name: 'Workflows', exact: true }).click();
+    await page.getByLabel('Name').fill('Uses a tool');
+    await page.getByRole('button', { name: 'Create workflow' }).click();
+    const canvas = page.getByRole('region', { name: 'Canvas' });
+    const panel = page.getByRole('complementary', { name: 'Step settings' });
+    await canvas.locator('[data-id="start"]').click();
+    await panel.getByLabel('Input data').fill('{ "city": "Singapore" }');
+    await page.getByRole('group', { name: 'Add a step' }).getByRole('button', { name: 'MCP tool' }).click();
+    const connect = panel.getByRole('button', { name: 'Connect and show tools' });
+    await panel.getByLabel('Address of the MCP server').fill(process.env.E2E_BLOCKED!);
+    await connect.click();
+    await expect(panel.getByRole('alert')).toContainText('ALLOWED_PRIVATE_HOSTS');
+    await panel.getByLabel('Address of the MCP server').fill(process.env.E2E_TOOLS!);
+    await connect.click();
+    await panel.getByRole('combobox', { name: 'Tool' }).selectOption('Search jobs');
+    await panel.getByLabel('city', { exact: true }).fill('{{ input.city }}');
+    await panel.getByLabel('limit (optional)').fill('two');
+    await expect(panel.getByText('Enter a value of the type integer')).toBeVisible();
+    await panel.getByLabel('limit (optional)').fill('2');
+    await shot(page, 'mcp-step');
+    await page.getByRole('button', { name: 'Save and run' }).click();
+    await expect(page.locator('main header').getByText('Done')).toBeVisible();
+    await canvas.locator('[data-id="mcp_1"]').click();
+    const details = page.getByRole('complementary', { name: 'Step details' });
+    await expect(details.getByLabel('Output')).toContainText('"title": "Engineer 2"');
+    await expect(details.getByLabel('Output')).toContainText('"city": "Singapore"');
+    await shot(page, 'mcp-step-run');
+    await page.getByRole('link', { name: 'Edit workflow' }).click();
+    page.once('dialog', (d) => d.accept());
+    await page.getByRole('button', { name: 'Delete' }).click();
+    await expect(page.getByRole('link', { name: 'Uses a tool' })).toHaveCount(0);
+  });
+
   test('change the name and password, and end another session', async ({ page, browser }) => {
     const other = await browser.newPage();
     await signIn(other, PASSWORD);

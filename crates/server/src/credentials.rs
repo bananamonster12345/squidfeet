@@ -9,7 +9,7 @@ use axum::{
     routing::{get, put},
 };
 use base64::{Engine, prelude::BASE64_STANDARD};
-use engine::definition::{Definition, Kind};
+use engine::definition::Definition;
 use reqwest::{
     Url,
     header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue},
@@ -130,24 +130,25 @@ struct Row {
     allowed: bool,
 }
 
-/// Decrypts a credential for one request, after checking the permission and the host.
+/// Decrypts a credential for one request, after checking the permission and the host. `user_of` is the
+/// workflow, or one of its runs.
 pub async fn open(
     db: &PgPool,
     vault: &Vault,
-    execution: Uuid,
+    user_of: Uuid,
     id: &str,
     url: &Url,
 ) -> sqlx::Result<Result<Login, Failure>> {
     let refuse = |message: String| Ok(Err(Failure::permanent(message)));
     let row: Option<Row> = sqlx::query_as(
         "UPDATE credential c SET last_used_at = CASE WHEN a.allowed THEN now() ELSE c.last_used_at END FROM (
-           SELECT EXISTS (SELECT FROM credential_grant g JOIN execution e ON e.workflow_id = g.workflow_id
-                          WHERE g.credential_id = $1 AND e.id = $2) AS allowed) a
+           SELECT EXISTS (SELECT FROM credential_grant WHERE credential_id = $1
+                          AND workflow_id IN ($2, (SELECT workflow_id FROM execution WHERE id = $2))) AS allowed) a
          WHERE c.id = $1
          RETURNING c.user_id, c.name, c.kind, c.field, c.hosts, c.secret, c.wrapped_key, c.master_key_id, a.allowed",
     )
     .bind(id.parse::<Uuid>().unwrap_or_default())
-    .bind(execution)
+    .bind(user_of)
     .fetch_optional(db)
     .await?;
     let Some(row) = row else {
@@ -209,10 +210,7 @@ fn host_of(url: &Url) -> String {
 /// Finds a step whose credential is missing or not allowed, before a run starts.
 pub async fn check_allowed(db: &mut PgConnection, workflow: Uuid, definition: &Definition) -> Result<()> {
     for node in &definition.nodes {
-        let Kind::Http {
-            credential: Some(id), ..
-        } = &node.kind
-        else {
+        let Some(id) = node.kind.credential() else {
             continue;
         };
         let found: Option<(String, bool)> = sqlx::query_as(

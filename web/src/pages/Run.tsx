@@ -64,7 +64,7 @@ function DecideUncertain({ run, step }: { run: string; step: StepRow }) {
 function Sent({ request }: { request: SentRequest }) {
   return (
     <details className="mt-1 text-ink">
-      <summary className="cursor-pointer font-mono text-[13px] break-all">{request.method} {request.url}</summary>
+      <summary className="cursor-pointer font-mono text-[13px] break-all">{request.tool ? `${request.tool}, ` : `${request.method} `}{request.url}</summary>
       <div className="mt-1.5 grid gap-1 rounded-md border border-line bg-ground p-3 font-mono text-[13px]">
         {request.credential && <p className="font-sans text-sm text-dim">With the credential “{request.credential}”</p>}
         {request.headers.map((h, i) => <p key={i} className="break-all">{h.name}: {h.value}</p>)}

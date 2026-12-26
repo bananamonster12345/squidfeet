@@ -8,6 +8,7 @@
 | Automation: schedules, webhooks, HTTP step, retries, error path, stop | Built, in review | Tests below |
 | MCP server: AI apps list, build, run and inspect workflows | Built, in review | Tests below |
 | Encrypted credentials for HTTP steps | Built, in review | Tests below |
+| MCP client: a step uses tools of other MCP servers | Built, in review | Tests below |
 | Rest of phase 2, and 3 to 8 | Not started | [New order](development-roadmap.md) |
 
 ## Phase 1 acceptance
@@ -67,8 +68,18 @@ Measured on 2026-12-24 in the Docker installation on a small cloud machine: 5 ki
 | An AI app cannot give permission | `wrong_input_is_explained_and_an_ai_app_cannot_give_permission` |
 | Credentials work after a move to a new computer | `scripts/acceptance.sh` restores the backup and the master key, then runs the workflow |
 
+## MCP client acceptance
+
+| Criterion | Proof |
+|---|---|
+| Works with the official server library, in the new and the old protocol, with and without sessions, with JSON and streams | `a_workflow_calls_tools_in_every_protocol_style` |
+| Works with an older server | Checked by hand on 2026-12-26 with the official Python library 1.12.4 from 2025, with and without sessions |
+| A tool that must not repeat is never called twice by itself | `a_tool_whose_answer_was_lost_is_not_called_again_by_itself` |
+| A login goes only where it may, and is hidden | `a_login_goes_only_where_it_may_and_is_hidden` |
+| The editor connects, shows the tools and builds their form | Browser test |
+
 ## Next
-The MCP client step, then loops, replay, import and export. See the [order](development-roadmap.md).
+Loops, replay, import and export. See the [order](development-roadmap.md).
 
 ## Open question
 - Request written permission from MyCareersFuture?
@@ -78,6 +89,7 @@ The MCP client step, then loops, replay, import and export. See the [order](deve
 - SmartRecruiters access without a key.
 - Whether Adzuna treats a private dashboard as personal use.
 - Google "Personal" project type with a Gmail scope, end to end.
+- An MCP server on the internet. This development environment cannot reach one.
 - A credential with a real outside service. The tests use a local one.
 - A conversation in which Claude builds a workflow by itself. Claude Desktop and other AI apps.
 - Automated tests on Windows and macOS, on ARM processors, and behind a reverse proxy.

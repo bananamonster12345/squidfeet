@@ -7,12 +7,13 @@ import { Canvas, fromFlowEdge, Icon, toFlowEdge, toFlowNode, type CanvasNode } f
 import { formatDate } from '../format.ts';
 import { Button, Failed, Field, fieldError, formError, Loading, Notice, TextArea } from '../ui.tsx';
 import { CredentialInput } from '../CredentialInput.tsx';
+import { McpInput } from '../McpInput.tsx';
 import { ScheduleInput } from '../ScheduleInput.tsx';
-import { ADDABLE, ancestors, DEFAULT_POLICY, emptyKind, freeId, isTrigger, outputsOf, TRIGGERS, TYPES, type Definition, type Edge, type HttpConfig, type Kind, type Policy, type StepType, type Workflow } from '../workflow.ts';
+import { ADDABLE, ancestors, DEFAULT_POLICY, emptyKind, freeId, isTrigger, outputsOf, sends, TRIGGERS, TYPES, type Definition, type Edge, type HttpConfig, type Kind, type Policy, type StepType, type Workflow } from '../workflow.ts';
 
 const select = 'min-h-10 rounded-md border border-field bg-ground px-3';
 
-function JsonInput({ label, hint, value, onChange, onValid }: { label: string; hint: string; value: unknown; onChange: (value: unknown) => void; onValid: (valid: boolean) => void }) {
+function JsonInput({ label, hint, value, onChange, onValid, object = false }: { object?: boolean; label: string; hint: string; value: unknown; onChange: (value: unknown) => void; onValid: (valid: boolean) => void }) {
   const [text, setText] = useState(() => JSON.stringify(value, null, 2));
   const [error, setError] = useState<string | null>(null);
   useEffect(() => () => onValid(true), []);
@@ -22,7 +23,9 @@ function JsonInput({ label, hint, value, onChange, onValid }: { label: string; h
       onChange={(e) => {
         setText(e.target.value);
         try {
-          onChange(JSON.parse(e.target.value));
+          const next: unknown = JSON.parse(e.target.value);
+          if (object && (typeof next !== 'object' || next === null || Array.isArray(next))) { setError('Enter an object, such as { "city": "Singapore" }.'); onValid(false); return; }
+          onChange(next);
           setError(null); onValid(true);
         } catch {
           setError('This is not valid JSON yet. Correct it before you save.'); onValid(false);
@@ -51,6 +54,10 @@ function Config({ workflow, kind, onChange, onValid }: { workflow: string; kind:
     case 'schedule': return <ScheduleInput {...kind.config} onChange={(config) => onChange({ type: 'schedule', config })} />;
     case 'webhook': return <JsonInput label="Sample request" hint="JSON, used when you press Run. A real request has the same parts: body, query and headers." value={kind.config.sample} onValid={onValid} onChange={(sample) => onChange({ type: 'webhook', config: { sample } })} />;
     case 'http': return <HttpInput workflow={workflow} config={kind.config} onChange={(config) => onChange({ type: 'http', config })} />;
+    case 'mcp': return (
+      <McpInput workflow={workflow} config={kind.config} onChange={(config) => onChange({ type: 'mcp', config })}
+        raw={<JsonInput object label="Arguments" hint="An object in JSON. Its texts can hold {{ expressions }}." value={kind.config.arguments} onValid={onValid} onChange={(args) => onChange({ type: 'mcp', config: { ...kind.config, arguments: args as Record<string, unknown> } })} />} />
+    );
     case 'set': {
       const { fields } = kind.config;
       const change = (next: typeof fields) => onChange({ type: 'set', config: { fields: next } });
@@ -120,14 +127,14 @@ function PolicyInput({ type, policy, onChange }: { type: StepType; policy: Polic
   return (
     <fieldset className="grid gap-3">
       <legend className="mb-1.5 font-medium">If it fails</legend>
-      {type === 'http' && (
+      {sends(type) && (
         <div className="grid grid-cols-3 items-end gap-3">
           {number('Attempts', 'attempts', 10)}
           {number('Pause (s)', 'waitSeconds', 3600)}
           {number('Limit (s)', 'timeoutSeconds', 300)}
         </div>
       )}
-      {type === 'http' && <p className="text-sm text-dim">The pause doubles after each attempt. The limit is the longest wait for an answer.</p>}
+      {sends(type) && <p className="text-sm text-dim">The pause doubles after each attempt. The limit is the longest wait for an answer.</p>}
       <select aria-label="After a failure" className={select} value={policy.onError} onChange={(e) => set({ onError: e.target.value as Policy['onError'] })}>
         <option value="stop">End the run as failed</option>
         <option value="continue">Continue on the “error” path</option>

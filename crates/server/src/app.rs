@@ -19,7 +19,8 @@ use crate::{
     config::PublicAddress,
     credentials,
     error::{AppError, REQUEST_ID, Result},
-    keys, mcp, system, triggers,
+    http::Http,
+    keys, mcp, mcp_client, system, triggers,
     vault::Vault,
     workflows,
 };
@@ -36,6 +37,7 @@ pub struct App {
     /// Tells the workers that a step may be due.
     pub wake: Arc<Notify>,
     pub vault: Vault,
+    pub http: Http,
     pub mcp_limiter: Arc<mcp::Limiter>,
 }
 
@@ -65,6 +67,7 @@ pub fn router(app: App) -> Router {
         .merge(credentials::routes())
         .merge(keys::routes())
         .merge(mcp::routes())
+        .merge(mcp_client::routes())
         .fallback(web_page)
         .method_not_allowed_fallback(async || {
             AppError::new(

@@ -26,7 +26,7 @@ use reqwest::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::credentials::Login;
+use crate::{credentials::Login, vault::Redactor};
 
 const MAX_REDIRECTS: usize = 5;
 
@@ -118,6 +118,14 @@ impl Failure {
         }
     }
 
+    pub fn redacted(self, redactor: &Redactor) -> Self {
+        Self {
+            message: redactor.text(&self.message),
+            response: redactor.value(self.response),
+            ..self
+        }
+    }
+
     /// Whether sending the request again is safe and can help.
     pub fn can_retry(&self, repeatable: bool) -> bool {
         match self.delivery {
@@ -198,16 +206,11 @@ impl Http {
         let Some(login) = login else {
             return result;
         };
-        // Some services repeat what they receive. This is the only place where an answer can hold the secret.
+        // Some services repeat what they receive.
         let redactor = login.redactor();
-        match result {
-            Ok(answer) => Ok(redactor.value(answer)),
-            Err(failure) => Err(Failure {
-                message: redactor.text(&failure.message),
-                response: redactor.value(failure.response),
-                ..failure
-            }),
-        }
+        result
+            .map(|answer| redactor.value(answer))
+            .map_err(|failure| failure.redacted(&redactor))
     }
 
     async fn send_open(
@@ -217,15 +220,7 @@ impl Http {
         key: &str,
         limit: Duration,
     ) -> Result<Value, Failure> {
-        let mut url = self.check_address(&request.url)?;
         let mut headers = headers(&request.headers)?;
-        if let Some(login) = login {
-            if url.scheme() == "http" && !self.allowed.contains(url.host_str().unwrap_or_default()) {
-                let message = "A credential is only sent to an address with https, so that nobody on the way can read it.";
-                return Err(Failure::permanent(message));
-            }
-            login.apply(&mut url, &mut headers)?;
-        }
         let body = match &request.body {
             None => None,
             Some(body) => {
@@ -242,11 +237,6 @@ impl Http {
                 Some(text)
             }
         };
-        let client = match request.method {
-            // A redirect could carry the secret to another port or service of the host.
-            Method::Get | Method::Head if login.is_none() => &self.following,
-            _ => &self.plain,
-        };
         if !request.method.is_idempotent() {
             let value =
                 HeaderValue::from_str(key).map_err(|_| Failure::permanent("The step ID is not valid."))?;
@@ -254,16 +244,44 @@ impl Http {
                 .entry(HeaderName::from_static("idempotency-key"))
                 .or_insert(value);
         }
-        let method = request.method.name().parse().expect("a known method");
+        let response = self
+            .open(request.method, &request.url, login, headers, body, limit)
+            .await?;
+        receive(response, limit).await
+    }
+
+    /// Sends a request with all checks and returns as soon as the answer begins. The answer can repeat the
+    /// secret of the login, so the caller must redact it.
+    pub async fn open(
+        &self,
+        method: Method,
+        address: &str,
+        login: Option<&Login>,
+        mut headers: HeaderMap,
+        body: Option<String>,
+        limit: Duration,
+    ) -> Result<Response, Failure> {
+        let mut url = self.check_address(address)?;
+        if let Some(login) = login {
+            if url.scheme() == "http" && !self.allowed.contains(url.host_str().unwrap_or_default()) {
+                let message = "A credential is only sent to an address with https, so that nobody on the way can read it.";
+                return Err(Failure::permanent(message));
+            }
+            login.apply(&mut url, &mut headers)?;
+        }
+        let client = match method {
+            // A redirect could carry the secret to another port or service of the host.
+            Method::Get | Method::Head if login.is_none() => &self.following,
+            _ => &self.plain,
+        };
+        let method = method.name().parse().expect("a known method");
         let mut call = client.request(method, url).headers(headers).timeout(limit);
         if let Some(body) = body {
             call = call.body(body);
         }
-        let response = call
-            .send()
+        call.send()
             .await
-            .map_err(|err| failure(&err, Delivery::Unknown, limit))?;
-        receive(response, limit).await
+            .map_err(|err| failure(&err, Delivery::Unknown, limit))
     }
 
     pub fn check_address(&self, text: &str) -> Result<Url, Failure> {
@@ -311,7 +329,7 @@ fn headers(list: &[(String, String)]) -> Result<HeaderMap, Failure> {
 }
 
 /// Describes the failure without the address, whose query may hold a key.
-fn failure(err: &reqwest::Error, sent: Delivery, limit: Duration) -> Failure {
+pub fn failure(err: &reqwest::Error, sent: Delivery, limit: Duration) -> Failure {
     let mut cause: &dyn Error = err;
     while let Some(next) = cause.source() {
         cause = next;
@@ -336,13 +354,15 @@ fn failure(err: &reqwest::Error, sent: Delivery, limit: Duration) -> Failure {
     }
 }
 
+/// The seconds that the service asks to wait.
+pub fn retry_after(headers: &HeaderMap) -> Option<u64> {
+    headers.get(RETRY_AFTER)?.to_str().ok()?.trim().parse().ok()
+}
+
 async fn receive(mut response: Response, limit: Duration) -> Result<Value, Failure> {
     let status = response.status();
     let answered = Delivery::Answered(status);
-    let retry_after = response
-        .headers()
-        .get(RETRY_AFTER)
-        .and_then(|v| v.to_str().ok()?.trim().parse().ok());
+    let retry_after = retry_after(response.headers());
     let location = response
         .headers()
         .get(LOCATION)

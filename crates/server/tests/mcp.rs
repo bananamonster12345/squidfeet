@@ -218,7 +218,7 @@ async fn a_key_allows_only_its_level(db: PgPool) {
         let (ok, answer) = tool(&api, &key, "update_workflow", arguments).await;
         assert_eq!(ok, level == "build", "{answer}");
     }
-    assert_eq!(counts, [8, 10, 14]);
+    assert_eq!(counts, [8, 10, 15]);
     // Nothing that needs a person, or that cannot be undone, has a tool.
     let key = key(&api, "build").await;
     let list = send(&api, &key, &[], message("tools/list", json!({}))).await;
@@ -280,7 +280,7 @@ async fn the_official_client_builds_and_runs_a_workflow(db: PgPool) {
         },
     ] {
         let client = connect(&address, &key, lifecycle).await;
-        assert_eq!(client.list_all_tools().await.unwrap().len(), 14);
+        assert_eq!(client.list_all_tools().await.unwrap().len(), 15);
         let guide = use_tool(&client, "workflow_guide", json!({})).await;
         assert!(guide.as_str().unwrap().contains("## Expressions"));
 

@@ -38,4 +38,4 @@ ipnet = "2"
 [dev-dependencies]
 futures = "0.3"
 http-body-util = "0.1"
-rmcp = { version = "3.17.0", default-features = false, features = ["client", "transport-streamable-http-client-reqwest"] }
+rmcp = { version = "3.17.0", default-features = false, features = ["client", "server", "transport-streamable-http-client-reqwest", "transport-streamable-http-server"] }

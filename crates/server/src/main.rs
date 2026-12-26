@@ -80,7 +80,7 @@ async fn serve() -> anyhow::Result<()> {
     let wake = Arc::<Notify>::default();
     let http = Http::new(&config.allowed_private_hosts)?;
     let vault = Vault::from_file(&config.master_key_file)?;
-    let worker = Worker::new(db.clone(), wake.clone(), http, vault.clone());
+    let worker = Worker::new(db.clone(), wake.clone(), http.clone(), vault.clone());
     tokio::spawn(worker.clone().keep_forever());
     for _ in 0..WORKERS {
         tokio::spawn(worker.clone().run_forever());
@@ -109,6 +109,7 @@ async fn serve() -> anyhow::Result<()> {
         started: Instant::now(),
         wake,
         vault,
+        http,
         mcp_limiter: Arc::default(),
     };
     let (mut terminate, mut interrupt) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);

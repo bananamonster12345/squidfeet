@@ -1,5 +1,7 @@
 # Use Squidfeet from Claude and other AI apps
 
+This page is about AI apps that use Squidfeet. For workflows that use other MCP servers, see [the engine](engine.md#tools-of-other-mcp-servers).
+
 Squidfeet has an MCP server at `/mcp`. MCP, the Model Context Protocol, is an open protocol with which AI apps use tools of other programs. An AI app can then build a workflow from your description, run it, look at what failed, and correct it. You see the result on the canvas.
 
 ## Connect
@@ -21,7 +23,7 @@ The app must run on the same computer as Squidfeet, or reach it at your [`PUBLIC
 |---|---|
 | Look | `workflow_guide`, `list_workflows`, `get_workflow`, `check_workflow`, `list_credentials`, `list_runs`, `get_run`, `get_step` |
 | Look and run | Also `run_workflow`, `stop_run` |
-| Look, run and build | Also `create_workflow`, `update_workflow`, `turn_on_workflow`, `turn_off_workflow` |
+| Look, run and build | Also `list_server_tools`, `create_workflow`, `update_workflow`, `turn_on_workflow`, `turn_off_workflow` |
 
 No key can approve a step, decide about an unclear request, delete a workflow, create a key, store a credential or allow a workflow to use one. Those need you, signed in to the web page.
 

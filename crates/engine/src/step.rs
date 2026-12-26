@@ -30,6 +30,8 @@ pub enum Outcome {
     },
     /// Send a request. The step then finishes through `main` or fails.
     Send(Request),
+    /// Call a tool of an MCP server. The step then finishes through `main` or fails.
+    Call(ToolCall),
 }
 
 #[derive(Debug, PartialEq)]
@@ -43,9 +45,24 @@ pub struct Request {
     pub credential: Option<String>,
 }
 
+#[derive(Debug, PartialEq)]
+pub struct ToolCall {
+    pub url: String,
+    pub tool: String,
+    pub arguments: Value,
+    pub repeatable: bool,
+    pub credential: Option<String>,
+}
+
 /// Runs a step. `scope` holds `input`, `trigger` and `steps` for expressions.
 pub fn run(kind: &Kind, scope: &Map<String, Value>) -> Result<Outcome, String> {
     let input = || scope.get("input").cloned().unwrap_or(Value::Null);
+    let text = |what: &str, value: &str| match evaluate(&json!(value), scope) {
+        Ok(Value::String(text)) => Ok(text),
+        Ok(other @ (Value::Number(_) | Value::Bool(_))) => Ok(other.to_string()),
+        Ok(_) => Err(format!("The {what} is not text.")),
+        Err(e) => Err(format!("The {what} failed: {e}.")),
+    };
     let outcome = match kind {
         Kind::Manual { input } => Outcome::Done {
             output: "main",
@@ -67,12 +84,6 @@ pub fn run(kind: &Kind, scope: &Map<String, Value>) -> Result<Outcome, String> {
             repeatable,
             credential,
         } => {
-            let text = |what: &str, value: &str| match evaluate(&json!(value), scope) {
-                Ok(Value::String(text)) => Ok(text),
-                Ok(other @ (Value::Number(_) | Value::Bool(_))) => Ok(other.to_string()),
-                Ok(_) => Err(format!("The {what} is not text.")),
-                Err(e) => Err(format!("The {what} failed: {e}.")),
-            };
             let headers = headers
                 .iter()
                 .map(|h| {
@@ -92,6 +103,27 @@ pub fn run(kind: &Kind, scope: &Map<String, Value>) -> Result<Outcome, String> {
                 headers,
                 body,
                 repeatable: *repeatable || method.is_idempotent(),
+                credential: credential.clone(),
+            })
+        }
+        Kind::Mcp {
+            url,
+            tool,
+            arguments,
+            repeatable,
+            credential,
+        } => {
+            let mut values = Map::new();
+            for (name, value) in arguments {
+                let value =
+                    evaluate(value, scope).map_err(|e| format!("The argument “{name}” failed: {e}."))?;
+                values.insert(name.clone(), value);
+            }
+            Outcome::Call(ToolCall {
+                url: text("address", url)?.trim().to_owned(),
+                tool: tool.trim().to_owned(),
+                arguments: values.into(),
+                repeatable: *repeatable,
                 credential: credential.clone(),
             })
         }
