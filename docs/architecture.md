@@ -61,7 +61,7 @@ Exports never contain secrets, only the names of the credentials needed.
 
 ### State machine
 
-A step instance is identified by `(execution, node, iteration path)`. The iteration path is empty outside loops and, for example, `[2,0]` inside nested ones.
+A step instance is identified by `(execution, node)`. Each item of a loop is an execution of its own, below the one with the loop ([ADR 0014](decisions/0014-loops-as-child-runs.md)).
 
 ```mermaid
 stateDiagram-v2

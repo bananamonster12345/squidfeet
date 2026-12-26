@@ -31,9 +31,15 @@ export interface Bootstrap { needsSetup: boolean; version: string | null; user: 
 export interface Check { id: string; label: string; state: 'ok' | 'warning' | 'error'; value: string; note?: string }
 export interface Status { version: string; uptimeSeconds: number; checks: Check[] }
 export interface Session { id: string; current: boolean; createdAt: string; lastSeenAt: string; expiresAt: string; ip: string; userAgent: string }
+export type Level = 'read' | 'run' | 'build';
+export interface AccessKey { id: string; name: string; level: Level; createdAt: string; lastUsedAt: string | null }
+export type CredentialKind = 'bearer' | 'header' | 'query' | 'basic';
+export interface Credential { id: string; name: string; kind: CredentialKind; field: string; hosts: string[]; readable: boolean; createdAt: string; lastUsedAt: string | null; workflows: { id: string; name: string }[] }
 export interface AuditEvent { id: string; at: string; action: string; ip: string | null; actor: string | null; detail: Record<string, unknown> }
 export interface AuditPage { events: AuditEvent[]; next: string | null }
 
 export const bootstrapQuery = { queryKey: ['bootstrap'], queryFn: () => api<Bootstrap>('GET', '/bootstrap') };
 export const statusQuery = { queryKey: ['status'], queryFn: () => api<Status>('GET', '/system/status'), refetchInterval: 30_000 };
+export const keysQuery = { queryKey: ['keys'], queryFn: () => api<AccessKey[]>('GET', '/keys') };
+export const credentialsQuery = { queryKey: ['credentials'], queryFn: () => api<Credential[]>('GET', '/credentials') };
 export const sessionsQuery = { queryKey: ['sessions'], queryFn: () => api<Session[]>('GET', '/sessions') };

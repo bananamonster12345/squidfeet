@@ -10,15 +10,17 @@ use engine::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::types::Json as Jsonb;
+use sqlx::{PgPool, types::Json as Jsonb};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 use crate::{
-    app::{App, ClientIp},
-    audit::{self, Action},
+    app::App,
+    audit::Action,
+    credentials,
     error::{AppError, Body, Fields, Result},
-    sessions::CurrentUser,
+    loops,
+    sessions::Actor,
     triggers::scheduled_at,
     worker::{self, Ending, lock_open_step, settle},
 };
@@ -44,6 +46,14 @@ pub fn not_found(what: &str) -> AppError {
     )
 }
 
+pub fn too_many_runs() -> AppError {
+    let message = format!(
+        "{} runs of this workflow are open. Stop or finish some first.",
+        worker::MAX_OPEN_RUNS
+    );
+    AppError::new(StatusCode::TOO_MANY_REQUESTS, "too_many_runs", message)
+}
+
 fn check_name(name: &str) -> Result<()> {
     let problem = match name.chars().count() {
         0 => "Enter a name.",
@@ -53,29 +63,38 @@ fn check_name(name: &str) -> Result<()> {
     Err(AppError::invalid(Fields::from([("name", problem)])))
 }
 
+/// The database cannot store this character.
+fn check_text(definition: &Value) -> Result<()> {
+    if has_null_character(definition) {
+        let message = "The workflow contains a null character.";
+        return Err(AppError::new(StatusCode::BAD_REQUEST, "invalid_input", message));
+    }
+    Ok(())
+}
+
 // Workflows
 
 #[derive(Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
-struct Summary {
-    id: Uuid,
-    name: String,
+pub struct Summary {
+    pub id: Uuid,
+    pub name: String,
     #[serde(with = "time::serde::rfc3339")]
-    updated_at: OffsetDateTime,
-    active: bool,
+    pub updated_at: OffsetDateTime,
+    pub active: bool,
     #[serde(with = "time::serde::rfc3339::option")]
-    next_run_at: Option<OffsetDateTime>,
-    last_run_status: Option<String>,
+    pub next_run_at: Option<OffsetDateTime>,
+    pub last_run_status: Option<String>,
     #[serde(with = "time::serde::rfc3339::option")]
-    last_run_at: Option<OffsetDateTime>,
+    pub last_run_at: Option<OffsetDateTime>,
 }
 
-async fn list(State(app): State<App>, _user: CurrentUser) -> Result<Json<Vec<Summary>>> {
+pub async fn list(State(app): State<App>, _actor: Actor) -> Result<Json<Vec<Summary>>> {
     let rows = sqlx::query_as(
         "SELECT w.id, w.name, w.updated_at, w.active_version_id IS NOT NULL AS active, w.next_run_at, r.status AS last_run_status, r.started_at AS last_run_at
          FROM workflow w
          LEFT JOIN LATERAL (
-           SELECT status, started_at FROM execution WHERE workflow_id = w.id ORDER BY started_at DESC LIMIT 1) r ON true
+           SELECT status, started_at FROM execution WHERE workflow_id = w.id AND parent_id IS NULL ORDER BY started_at DESC LIMIT 1) r ON true
          ORDER BY w.updated_at DESC",
     )
     .fetch_all(&app.db)
@@ -85,21 +104,26 @@ async fn list(State(app): State<App>, _user: CurrentUser) -> Result<Json<Vec<Sum
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Create {
-    name: String,
+pub struct Create {
+    pub name: String,
+    /// Without it, the workflow has only a start step.
+    pub definition: Option<Definition>,
 }
 
-async fn create(
+pub async fn create(
     State(app): State<App>,
-    ClientIp(ip): ClientIp,
-    user: CurrentUser,
+    actor: Actor,
     Body(body): Body<Create>,
 ) -> Result<(StatusCode, Json<Value>)> {
     let name = body.name.trim();
     check_name(name)?;
-    let draft = json!({ "schemaVersion": 1, "edges": [], "nodes": [{
-        "id": "start", "name": "Start", "type": "manual", "config": { "input": {} }, "position": { "x": 0, "y": 0 },
-    }]});
+    let draft = match body.definition {
+        Some(definition) => json!(definition),
+        None => json!({ "schemaVersion": 1, "edges": [], "nodes": [{
+            "id": "start", "name": "Start", "type": "manual", "config": { "input": {} }, "position": { "x": 0, "y": 0 },
+        }]}),
+    };
+    check_text(&draft)?;
     let mut tx = app.db.begin().await?;
     let id: Uuid = sqlx::query_scalar("INSERT INTO workflow (name, draft) VALUES ($1, $2) RETURNING id")
         .bind(name)
@@ -107,19 +131,12 @@ async fn create(
         .fetch_one(&mut *tx)
         .await?;
     let detail = json!({ "workflow": id, "name": name });
-    audit::record(
-        &mut *tx,
-        Action::WorkflowCreated,
-        Some(user.id),
-        Some(&ip),
-        detail,
-    )
-    .await?;
+    actor.record(&mut *tx, Action::WorkflowCreated, detail).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
 }
 
-async fn read(State(app): State<App>, _user: CurrentUser, Path(id): Path<Uuid>) -> Result<Json<Value>> {
+pub async fn read(State(app): State<App>, _actor: Actor, Path(id): Path<Uuid>) -> Result<Json<Value>> {
     let row: Option<Draft> = sqlx::query_as(
         "SELECT w.name, w.draft, w.revision, v.number AS version, v.definition = w.draft AS version_is_current,
                 w.next_run_at, w.hook_hash IS NOT NULL AS has_hook
@@ -154,30 +171,25 @@ struct Draft {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Save {
-    name: String,
-    definition: Definition,
+pub struct Save {
+    pub name: String,
+    pub definition: Definition,
     /// The revision that the editor loaded.
-    revision: i32,
+    pub revision: i32,
 }
 
 /// Saves a draft. It may still have problems, which are returned.
-async fn save(
+pub async fn save(
     State(app): State<App>,
-    _user: CurrentUser,
+    actor: Actor,
     Path(id): Path<Uuid>,
     Body(body): Body<Save>,
 ) -> Result<Json<Value>> {
     let name = body.name.trim();
     check_name(name)?;
     let definition = json!(body.definition);
-    if has_null_character(&definition) {
-        return Err(AppError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "The workflow contains a null character.",
-        ));
-    }
+    check_text(&definition)?;
+    let mut tx = app.db.begin().await?;
     let revision: Option<i32> = sqlx::query_scalar(
         "UPDATE workflow SET name = $2, draft = $3, revision = revision + 1, updated_at = now()
          WHERE id = $1 AND revision = $4 RETURNING revision",
@@ -186,7 +198,7 @@ async fn save(
     .bind(name)
     .bind(definition)
     .bind(body.revision)
-    .fetch_optional(&app.db)
+    .fetch_optional(&mut *tx)
     .await?;
     let Some(revision) = revision else {
         let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT FROM workflow WHERE id = $1)")
@@ -200,32 +212,33 @@ async fn save(
             not_found("workflow")
         });
     };
+    // A person sees their own edits. The edits of an AI app are recorded, so that they are seen too.
+    if actor.key.is_some() {
+        let detail = json!({ "workflow": id, "name": name, "revision": revision });
+        actor.record(&mut *tx, Action::WorkflowChanged, detail).await?;
+    }
+    tx.commit().await?;
     Ok(Json(
         json!({ "revision": revision, "problems": body.definition.problems() }),
     ))
 }
 
-async fn remove(
-    State(app): State<App>,
-    ClientIp(ip): ClientIp,
-    user: CurrentUser,
-    Path(id): Path<Uuid>,
-) -> Result<Json<Value>> {
+async fn remove(State(app): State<App>, actor: Actor, Path(id): Path<Uuid>) -> Result<Json<Value>> {
     let mut tx = app.db.begin().await?;
-    let name: Option<String> = sqlx::query_scalar("DELETE FROM workflow WHERE id = $1 RETURNING name")
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await?;
+    // This kind of lock lets workers finish what they have begun.
+    let name: Option<String> =
+        sqlx::query_scalar("SELECT name FROM workflow WHERE id = $1 FOR NO KEY UPDATE")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
     let name = name.ok_or_else(|| not_found("workflow"))?;
+    loops::lock_runs(&mut tx, id).await?;
+    sqlx::query("DELETE FROM workflow WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     let detail = json!({ "workflow": id, "name": name });
-    audit::record(
-        &mut *tx,
-        Action::WorkflowDeleted,
-        Some(user.id),
-        Some(&ip),
-        detail,
-    )
-    .await?;
+    actor.record(&mut *tx, Action::WorkflowDeleted, detail).await?;
     tx.commit().await?;
     Ok(Json(json!({ "ok": true })))
 }
@@ -250,13 +263,17 @@ pub fn check_runnable(definition: &Definition) -> Result<()> {
     ))
 }
 
-/// Runs the saved draft.
 async fn start(
     State(app): State<App>,
-    ClientIp(ip): ClientIp,
-    user: CurrentUser,
+    actor: Actor,
     Path(id): Path<Uuid>,
 ) -> Result<(StatusCode, Json<Value>)> {
+    let run = start_draft(&app, &actor, id, None).await?;
+    Ok((StatusCode::CREATED, Json(json!({ "id": run }))))
+}
+
+/// Runs the saved draft. The data replaces what the start step would give.
+pub async fn start_draft(app: &App, actor: &Actor, id: Uuid, data: Option<Value>) -> Result<Uuid> {
     let mut tx = app.db.begin().await?;
     // The lock keeps two simultaneous starts from creating the same version number.
     let row: Option<(String, Jsonb<Definition>)> =
@@ -266,62 +283,81 @@ async fn start(
             .await?;
     let (name, Jsonb(definition)) = row.ok_or_else(|| not_found("workflow"))?;
     check_runnable(&definition)?;
-    let data = match definition.trigger().map(|n| &n.kind) {
+    credentials::check_allowed(&mut tx, id, &definition).await?;
+    let data = data.or_else(|| match definition.trigger().map(|n| &n.kind) {
         Some(Kind::Webhook { sample }) => Some(sample.clone()),
         Some(Kind::Schedule { .. }) => Some(scheduled_at(OffsetDateTime::now_utc())),
         _ => None,
-    };
+    });
     let version = worker::freeze(&mut tx, id, &definition).await?;
-    let run = worker::start(&mut tx, id, version, "manual", data)
+    let trigger = if actor.key.is_some() { "mcp" } else { "manual" };
+    let run = worker::start(&mut tx, id, version, trigger, data)
         .await?
-        .ok_or_else(|| {
-            let message = format!(
-                "{} runs of this workflow are open. Stop or finish some first.",
-                worker::MAX_OPEN_RUNS
-            );
-            AppError::new(StatusCode::TOO_MANY_REQUESTS, "too_many_runs", message)
-        })?;
+        .ok_or_else(too_many_runs)?;
     let detail = json!({ "workflow": id, "name": name, "run": run });
-    audit::record(&mut *tx, Action::RunStarted, Some(user.id), Some(&ip), detail).await?;
+    actor.record(&mut *tx, Action::RunStarted, detail).await?;
     tx.commit().await?;
     app.wake.notify_waiters();
-    Ok((StatusCode::CREATED, Json(json!({ "id": run }))))
+    Ok(run)
 }
 
 #[derive(Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
-struct Run {
-    id: Uuid,
-    workflow_id: Uuid,
-    workflow_name: String,
-    version: i32,
-    trigger: String,
-    status: String,
+pub struct Run {
+    pub id: Uuid,
+    pub workflow_id: Uuid,
+    pub workflow_name: String,
+    pub version: i32,
+    pub trigger: String,
+    pub status: String,
     #[serde(with = "time::serde::rfc3339")]
-    started_at: OffsetDateTime,
+    pub started_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339::option")]
-    finished_at: Option<OffsetDateTime>,
+    pub finished_at: Option<OffsetDateTime>,
+    /// The run with the loop, if this is an item of one.
+    pub parent_id: Option<Uuid>,
+    pub parent_node: Option<String>,
+    pub item_index: Option<i32>,
+    pub replay_of: Option<Uuid>,
 }
 
-/// A run in which nothing can continue without time passing or a person deciding is shown as waiting.
+/// A run in which nothing can continue without time passing or a person deciding is shown as waiting. The
+/// items of its loops count too, and an ended item means that the loop is about to continue.
 const RUNS: &str = "SELECT e.id, e.workflow_id, w.name AS workflow_name, v.number AS version, e.trigger, e.started_at, e.finished_at,
+    e.parent_id, e.parent_node, e.item_index, e.replay_of,
     CASE WHEN e.status = 'running'
-          AND NOT EXISTS (SELECT FROM step s WHERE s.execution_id = e.id AND s.status IN ('queued', 'running'))
+          AND NOT EXISTS (
+            WITH RECURSIVE part AS (
+              SELECT e.id, true AS open UNION ALL
+              SELECT c.id, c.status = 'running' FROM execution c JOIN part ON c.parent_id = part.id
+              WHERE part.open AND (c.status = 'running' OR NOT c.accounted))
+            SELECT FROM part WHERE NOT part.open
+              OR EXISTS (SELECT FROM step s WHERE s.execution_id = part.id AND s.status IN ('queued', 'running')))
          THEN 'waiting' ELSE e.status END AS status
     FROM execution e JOIN workflow w ON w.id = e.workflow_id JOIN workflow_version v ON v.id = e.version_id";
 
-#[derive(Deserialize)]
-struct Filter {
-    workflow: Option<Uuid>,
+/// The state of a run, if it exists.
+pub async fn status(db: &PgPool, run: Uuid) -> sqlx::Result<Option<String>> {
+    let sql = format!("SELECT status FROM ({RUNS} WHERE e.id = $1) r");
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(run)
+        .fetch_optional(db)
+        .await
 }
 
-async fn list_runs(
+#[derive(Deserialize)]
+pub struct Filter {
+    pub workflow: Option<Uuid>,
+}
+
+pub async fn list_runs(
     State(app): State<App>,
-    _user: CurrentUser,
+    _actor: Actor,
     Query(filter): Query<Filter>,
 ) -> Result<Json<Vec<Run>>> {
-    let sql =
-        format!("{RUNS} WHERE $1::uuid IS NULL OR e.workflow_id = $1 ORDER BY e.started_at DESC LIMIT 100");
+    let sql = format!(
+        "{RUNS} WHERE e.parent_id IS NULL AND ($1::uuid IS NULL OR e.workflow_id = $1) ORDER BY e.started_at DESC LIMIT 100"
+    );
     let runs = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(filter.workflow)
         .fetch_all(&app.db)
@@ -345,6 +381,8 @@ struct Step {
     /// Identifies the exact content of an approval. The decision must name it.
     content_hash: Option<String>,
     decided_by: Option<String>,
+    /// The result was taken over from the run that this one repeats.
+    reused: bool,
     #[serde(with = "time::serde::rfc3339::option")]
     started_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -362,13 +400,15 @@ struct Attempt {
     finished_at: Option<OffsetDateTime>,
     outcome: Option<String>,
     error: Option<String>,
+    /// What an HTTP step sent.
+    request: Option<Value>,
 }
 
 /// The lengths keep the message and the data apart, so moving text from one to the other changes the hash.
 const CONTENT_HASH: &str = "CASE WHEN s.question IS NOT NULL THEN
     encode(sha256(convert_to(length(s.question) || ':' || s.question || s.output::text, 'UTF8')), 'hex') END";
 
-async fn read_run(State(app): State<App>, _user: CurrentUser, Path(id): Path<Uuid>) -> Result<Json<Value>> {
+pub async fn read_run(State(app): State<App>, _actor: Actor, Path(id): Path<Uuid>) -> Result<Json<Value>> {
     // One snapshot, so that the parts of the answer fit together while the run continues.
     let mut tx = app.db.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
@@ -387,7 +427,7 @@ async fn read_run(State(app): State<App>, _user: CurrentUser, Path(id): Path<Uui
     .await?;
     let sql = format!(
         "SELECT s.node_id, s.status, s.run_at, s.attempt, s.input, s.output_name, s.output, s.error, s.question,
-                {CONTENT_HASH} AS content_hash, u.username AS decided_by, s.started_at, s.finished_at
+                {CONTENT_HASH} AS content_hash, u.username AS decided_by, s.reused, s.started_at, s.finished_at
          FROM step s LEFT JOIN app_user u ON u.id = s.decided_by
          WHERE s.execution_id = $1 ORDER BY s.started_at NULLS LAST, s.node_id"
     );
@@ -396,15 +436,24 @@ async fn read_run(State(app): State<App>, _user: CurrentUser, Path(id): Path<Uui
         .fetch_all(&mut *tx)
         .await?;
     let attempts: Vec<Attempt> = sqlx::query_as(
-        "SELECT node_id, attempt, started_at, finished_at, outcome, error FROM step_attempt
+        "SELECT node_id, attempt, started_at, finished_at, outcome, error, request FROM step_attempt
          WHERE execution_id = $1 ORDER BY started_at, attempt",
     )
     .bind(id)
     .fetch_all(&mut *tx)
     .await?;
-    Ok(Json(
-        json!({ "run": run, "definition": definition, "steps": steps, "attempts": attempts }),
-    ))
+    let sql = format!("{RUNS} WHERE e.parent_id = $1 ORDER BY e.parent_node, e.item_index");
+    let items: Vec<Run> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
+    let items: Vec<Value> = items
+        .into_iter()
+        .map(|i| json!({ "run": i.id, "nodeId": i.parent_node, "index": i.item_index, "status": i.status }))
+        .collect();
+    Ok(Json(json!({
+        "run": run, "definition": definition, "steps": steps, "attempts": attempts, "items": items,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -416,8 +465,7 @@ struct Decision {
 
 async fn decide(
     State(app): State<App>,
-    ClientIp(ip): ClientIp,
-    user: CurrentUser,
+    actor: Actor,
     Path((run, node)): Path<(Uuid, String)>,
     Body(body): Body<Decision>,
 ) -> Result<Json<Value>> {
@@ -444,7 +492,7 @@ async fn decide(
     sqlx::query("UPDATE step SET decided_by = $3 WHERE execution_id = $1 AND node_id = $2")
         .bind(run)
         .bind(&node)
-        .bind(user.id)
+        .bind(actor.user)
         .execute(&mut *tx)
         .await?;
     let output = if body.approve { "approved" } else { "rejected" };
@@ -459,25 +507,13 @@ async fn decide(
     )
     .await?;
     let detail = json!({ "run": run, "step": node, "decision": output, "contentHash": hash });
-    audit::record(
-        &mut *tx,
-        Action::ApprovalDecided,
-        Some(user.id),
-        Some(&ip),
-        detail,
-    )
-    .await?;
+    actor.record(&mut *tx, Action::ApprovalDecided, detail).await?;
     tx.commit().await?;
     app.wake.notify_waiters();
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn stop(
-    State(app): State<App>,
-    ClientIp(ip): ClientIp,
-    user: CurrentUser,
-    Path(run): Path<Uuid>,
-) -> Result<Json<Value>> {
+pub async fn stop(State(app): State<App>, actor: Actor, Path(run): Path<Uuid>) -> Result<Json<Value>> {
     let mut tx = app.db.begin().await?;
     if !worker::cancel(&mut tx, run).await? {
         return Err(AppError::new(
@@ -487,7 +523,7 @@ async fn stop(
         ));
     }
     let detail = json!({ "run": run });
-    audit::record(&mut *tx, Action::RunStopped, Some(user.id), Some(&ip), detail).await?;
+    actor.record(&mut *tx, Action::RunStopped, detail).await?;
     tx.commit().await?;
     Ok(Json(json!({ "ok": true })))
 }
@@ -501,8 +537,7 @@ struct UncertainDecision {
 /// A person found out whether a request arrived. Either it is sent again, or the run continues without its answer.
 async fn resolve_uncertain(
     State(app): State<App>,
-    ClientIp(ip): ClientIp,
-    user: CurrentUser,
+    actor: Actor,
     Path((run, node)): Path<(Uuid, String)>,
     Body(body): Body<UncertainDecision>,
 ) -> Result<Json<Value>> {
@@ -518,7 +553,7 @@ async fn resolve_uncertain(
     )
     .bind(run)
     .bind(&node)
-    .bind(user.id)
+    .bind(actor.user)
     .bind(body.send_again)
     .execute(&mut *tx)
     .await?;
@@ -541,14 +576,9 @@ async fn resolve_uncertain(
         "it arrived"
     };
     let detail = json!({ "run": run, "step": node, "decision": decision });
-    audit::record(
-        &mut *tx,
-        Action::UncertainStepDecided,
-        Some(user.id),
-        Some(&ip),
-        detail,
-    )
-    .await?;
+    actor
+        .record(&mut *tx, Action::UncertainStepDecided, detail)
+        .await?;
     tx.commit().await?;
     app.wake.notify_waiters();
     Ok(Json(json!({ "ok": true })))
