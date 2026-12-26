@@ -20,7 +20,7 @@ use crate::{
     credentials,
     error::{AppError, REQUEST_ID, Result},
     http::Http,
-    keys, mcp, mcp_client, system, triggers,
+    keys, mcp, mcp_client, replay, system, transfer, triggers,
     vault::Vault,
     workflows,
 };
@@ -63,6 +63,8 @@ pub fn router(app: App) -> Router {
         .merge(auth::routes())
         .merge(system::routes())
         .merge(workflows::routes())
+        .merge(replay::routes())
+        .merge(transfer::routes())
         .merge(triggers::routes())
         .merge(credentials::routes())
         .merge(keys::routes())

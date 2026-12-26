@@ -4,6 +4,7 @@ import { formatDuration } from './format.ts';
 export interface Field { name: string; value: unknown }
 export interface HttpConfig { method: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; url: string; headers: { name: string; value: string }[]; body: string; repeatable: boolean; credential?: string }
 export interface McpConfig { url: string; tool: string; arguments: Record<string, unknown>; repeatable: boolean; credential?: string }
+export interface LoopConfig { items: string; parallel: number }
 /** Steps that talk to another service. */
 export const sends = (type: StepType) => type === 'http' || type === 'mcp';
 /** What an attempt sent. The credential is its name. */
@@ -20,7 +21,8 @@ export type Kind =
   | { type: 'condition'; config: { test: string } }
   | { type: 'join'; config: Record<string, never> }
   | { type: 'delay'; config: { seconds: number } }
-  | { type: 'approval'; config: { message: string } };
+  | { type: 'approval'; config: { message: string } }
+  | { type: 'loop'; config: LoopConfig };
 export type StepType = Kind['type'];
 export type StepNode = { id: string; name: string; position: { x: number; y: number }; policy?: Policy } & Kind;
 export interface Edge { from: string; output: string; to: string }
@@ -34,15 +36,17 @@ export interface WorkflowSummary { id: string; name: string; updatedAt: string; 
 
 export type RunStatus = 'running' | 'waiting' | 'succeeded' | 'failed' | 'cancelled';
 export type StepStatus = 'queued' | 'running' | 'waiting' | 'uncertain' | 'succeeded' | 'failed' | 'skipped' | 'cancelled';
-export interface Run { id: string; workflowId: string; workflowName: string; version: number; trigger: 'manual' | 'schedule' | 'webhook' | 'mcp'; status: RunStatus; startedAt: string; finishedAt: string | null }
+export interface Run { id: string; workflowId: string; workflowName: string; version: number; trigger: 'manual' | 'schedule' | 'webhook' | 'mcp' | 'loop' | 'replay'; status: RunStatus; startedAt: string; finishedAt: string | null; parentId: string | null; parentNode: string | null; itemIndex: number | null; replayOf: string | null }
+/** One item of a loop. It is a run of its own. */
+export interface Item { run: string; nodeId: string; index: number; status: RunStatus }
 export interface StepRow {
   nodeId: string; status: StepStatus; runAt: string | null; attempt: number; input: unknown; outputName: string | null; output: unknown;
-  error: string | null; question: string | null; contentHash: string | null; decidedBy: string | null; startedAt: string | null; finishedAt: string | null;
+  error: string | null; question: string | null; contentHash: string | null; decidedBy: string | null; reused: boolean; startedAt: string | null; finishedAt: string | null;
 }
 /** A failure that the run handled on its error path is still shown as a failure. */
 export const shownStatus = (s: StepRow): StepStatus => (s.outputName === 'error' ? 'failed' : s.status);
 export interface Attempt { nodeId: string; attempt: number; startedAt: string; finishedAt: string | null; outcome: 'completed' | 'failed' | 'interrupted' | 'uncertain' | 'cancelled' | null; error: string | null; request: SentRequest | null }
-export interface RunDetail { run: Run; definition: Definition; steps: StepRow[]; attempts: Attempt[] }
+export interface RunDetail { run: Run; definition: Definition; steps: StepRow[]; attempts: Attempt[]; items: Item[] }
 
 interface TypeInfo { label: string; about: string; outputs: string[]; icon: string }
 /** The icon is an SVG path on a grid of 16 by 16. */
@@ -57,14 +61,18 @@ export const TYPES: Record<StepType, TypeInfo> = {
   join: { label: 'Join', about: 'Waits for every branch that is still active, then continues once.', outputs: ['main'], icon: 'M2 4h3l4 4h5M2 12h3l4-4' },
   delay: { label: 'Delay', about: 'Waits, also while the server is restarted.', outputs: ['main'], icon: 'M8 2a6 6 0 100 12A6 6 0 008 2zM8 5v3l2 2' },
   approval: { label: 'Approval', about: 'Stops until you approve or reject exactly what is shown.', outputs: ['approved', 'rejected'], icon: 'M3 3h10v10H3zM5.5 8l2 2 3-4' },
+  loop: { label: 'Loop', about: 'Runs the steps after “each” once for every item of a list, then continues.', outputs: ['each', 'main'], icon: 'M4 6a4.5 4.5 0 018-1M12 2v3H9M12 10a4.5 4.5 0 01-8 1M4 14v-3h3' },
 };
 /** A workflow has one start step, which exists from the beginning. */
 export const TRIGGERS = ['manual', 'schedule', 'webhook'] as const;
 export const isTrigger = (type: StepType) => (TRIGGERS as readonly StepType[]).includes(type);
-export const ADDABLE = ['http', 'mcp', 'set', 'condition', 'join', 'delay', 'approval'] as const;
+export const ADDABLE = ['http', 'mcp', 'set', 'condition', 'loop', 'join', 'delay', 'approval'] as const;
 
 /** With the error path, if the step has one. */
 export const outputsOf = (type: StepType, policy?: Policy) => (policy?.onError === 'continue' ? [...TYPES[type].outputs, 'error'] : TYPES[type].outputs);
+
+/** Names an output on the canvas. */
+export const outputLabel = (type: StepType, output: string) => (output !== 'main' ? output : type === 'loop' ? 'after all' : 'success');
 
 export function emptyKind(type: StepType): Kind {
   switch (type) {
@@ -78,6 +86,7 @@ export function emptyKind(type: StepType): Kind {
     case 'join': return { type, config: {} };
     case 'delay': return { type, config: { seconds: 60 } };
     case 'approval': return { type, config: { message: '' } };
+    case 'loop': return { type, config: { items: '{{ input }}', parallel: 1 } };
   }
 }
 
@@ -97,6 +106,27 @@ export function ancestors(id: string, edges: Edge[]): string[] {
   return [...found];
 }
 
+/** Every step that can come after this one, or only after one of its outputs. */
+export function descendants(id: string, edges: Edge[], output?: string): Set<string> {
+  const found = new Set<string>();
+  const visit = (from: string, through?: string) => {
+    for (const e of edges) if (e.from === from && (!through || e.output === through) && !found.has(e.to)) { found.add(e.to); visit(e.to); }
+  };
+  visit(id, output);
+  return found;
+}
+
+/** For each step that is repeated inside this run, the loop whose items run it. `item` is the loop that this run belongs to. */
+export function repeatedBy({ nodes, edges }: Definition, item: string | null): Map<string, string> {
+  const inside = item && descendants(item, edges, 'each');
+  const found = new Map<string, string>();
+  const loops = nodes.filter((n) => n.type === 'loop' && (!inside || inside.has(n.id)));
+  const bodies = loops.map((l) => [l.id, descendants(l.id, edges, 'each')] as const);
+  // The largest body belongs to the outermost loop.
+  for (const [id, body] of bodies.sort((a, b) => b[1].size - a[1].size)) for (const step of body) if (!found.has(step)) found.set(step, id);
+  return found;
+}
+
 /** What the step does, in a few words, for the canvas. */
 export function summary(kind: Kind): string {
   switch (kind.type) {
@@ -110,5 +140,6 @@ export function summary(kind: Kind): string {
     case 'join': return 'All branches';
     case 'delay': return formatDuration(kind.config.seconds);
     case 'approval': return kind.config.message || 'No question';
+    case 'loop': return kind.config.items || 'No list';
   }
 }

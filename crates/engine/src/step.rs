@@ -12,6 +12,9 @@ use crate::{
 /// A larger result fails the step. Every step stores its result, and later steps load it.
 pub const MAX_OUTPUT_BYTES: usize = 1_000_000;
 
+/// The items of one loop.
+pub const MAX_ITEMS: usize = 1_000;
+
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
     Done {
@@ -30,6 +33,8 @@ pub enum Outcome {
     },
     /// Send a request. The step then finishes through `main` or fails.
     Send(Request),
+    /// Run the steps after `each` for every item. The step then finishes through `main` or fails.
+    Repeat(Vec<Value>),
     /// Call a tool of an MCP server. The step then finishes through `main` or fails.
     Call(ToolCall),
 }
@@ -105,6 +110,24 @@ pub fn run(kind: &Kind, scope: &Map<String, Value>) -> Result<Outcome, String> {
                 repeatable: *repeatable || method.is_idempotent(),
                 credential: credential.clone(),
             })
+        }
+        Kind::Loop { items, .. } => {
+            let list = evaluate(&json!(items), scope).map_err(|e| format!("The list failed: {e}."))?;
+            let Value::Array(list) = list else {
+                return Err("The value to go through is not a list.".into());
+            };
+            if list.len() > MAX_ITEMS {
+                return Err(format!(
+                    "The list has {} items. A loop can go through at most {MAX_ITEMS}.",
+                    list.len()
+                ));
+            }
+            let list = Value::Array(list);
+            check_storable(&list)?;
+            match list {
+                Value::Array(list) => Outcome::Repeat(list),
+                _ => unreachable!("it was made above"),
+            }
         }
         Kind::Mcp {
             url,

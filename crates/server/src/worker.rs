@@ -21,7 +21,7 @@ use std::{
 
 use engine::{
     definition::{Definition, Kind, Node},
-    schedule::{Progress, advance, live_sources},
+    schedule::{Advance, Progress, advance, live_sources},
     step::{Outcome, Request, ToolCall, has_null_character, run},
 };
 use serde_json::{Map, Value, json};
@@ -32,7 +32,7 @@ use uuid::Uuid;
 use crate::{
     credentials::{self, Login},
     http::{Delivery, Failure, Http},
-    mcp_client, triggers,
+    loops, mcp_client, triggers,
     vault::Vault,
 };
 
@@ -76,7 +76,7 @@ pub enum Ending {
 }
 
 impl Ending {
-    fn failed(error: impl Into<String>) -> Self {
+    pub fn failed(error: impl Into<String>) -> Self {
         Self::Failed {
             error: error.into(),
             response: Value::Null,
@@ -165,14 +165,30 @@ impl Worker {
         if self.end_delay().await? || self.start_scheduled().await? {
             return Ok(true);
         }
-        let due = "SELECT EXISTS (SELECT FROM step WHERE status = 'queued' AND run_at <= now())";
+        let due = "SELECT EXISTS (SELECT FROM step WHERE status = 'queued' AND run_at <= now())
+            OR EXISTS (SELECT FROM execution WHERE parent_id IS NOT NULL AND status <> 'running' AND NOT accounted)";
         if sqlx::query_scalar(due).fetch_one(&self.db).await? {
             self.wake.notify_waiters();
         }
         Ok(false)
     }
 
+    async fn end_items(&self) -> Result<bool, Stop> {
+        let mut tx = self.db.begin().await?;
+        let ended = loops::after_items(&mut tx).await?;
+        self.checkpoint_if(ended)?;
+        tx.commit().await?;
+        if ended {
+            self.wake.notify_waiters();
+        }
+        self.checkpoint_if(ended)?;
+        Ok(ended)
+    }
+
     async fn run_step(&self) -> Result<bool, Stop> {
+        if self.end_items().await? {
+            return Ok(true);
+        }
         let Some(claim) = self.claim().await? else {
             return Ok(false);
         };
@@ -356,6 +372,10 @@ impl Worker {
                     }
                     Done::Outcome(Outcome::Ask { message, data }) => {
                         wait(&mut tx, *execution, node, data, None, Some(message)).await?;
+                    }
+                    Done::Outcome(Outcome::Repeat(items)) => {
+                        wait(&mut tx, *execution, node, items.into(), None, None).await?;
+                        loops::continue_loop(&mut tx, *execution, node).await?;
                     }
                     Done::Outcome(Outcome::Send(_) | Outcome::Call(_)) => {
                         unreachable!("requests were sent above")
@@ -578,46 +598,97 @@ async fn attempts(db: &mut PgConnection, execution: Uuid, node: &str, outcome: &
 
 /// Everything known about a run.
 struct State {
+    /// Only the part that this run goes through.
     definition: Definition,
     progress: HashMap<String, Progress>,
+    /// If this is an item of a loop, also the outputs of the runs around it.
     outputs: Map<String, Value>,
-    /// What started the run, before the start step has passed it on.
     trigger: Value,
+    /// The item, its index and the number of items. Empty outside of loops.
+    item: Value,
+}
+
+#[derive(sqlx::FromRow)]
+struct Around {
+    id: Uuid,
+    trigger_data: Option<Value>,
+    parent_id: Option<Uuid>,
+    parent_node: Option<String>,
+    item_index: Option<i32>,
+    items: Option<i32>,
 }
 
 impl State {
     /// Returns nothing if the run was deleted.
     async fn load(db: &mut PgConnection, execution: Uuid) -> sqlx::Result<Option<Self>> {
-        let found: Option<(sqlx::types::Json<Definition>, Option<Value>)> = sqlx::query_as(
-            "SELECT v.definition, e.trigger_data FROM execution e JOIN workflow_version v ON v.id = e.version_id WHERE e.id = $1",
+        let definition: Option<sqlx::types::Json<Definition>> = sqlx::query_scalar(
+            "SELECT v.definition FROM execution e JOIN workflow_version v ON v.id = e.version_id WHERE e.id = $1",
         )
         .bind(execution)
         .fetch_optional(&mut *db)
         .await?;
-        let Some((sqlx::types::Json(definition), trigger)) = found else {
+        let Some(sqlx::types::Json(definition)) = definition else {
             return Ok(None);
         };
-        let steps: Vec<(String, String, Option<String>, Option<Value>)> =
-            sqlx::query_as("SELECT node_id, status, output_name, output FROM step WHERE execution_id = $1")
-                .bind(execution)
-                .fetch_all(db)
-                .await?;
+        // This run and the runs around it, from the outermost to this one.
+        let runs: Vec<Around> = sqlx::query_as(
+            "WITH RECURSIVE around AS (
+               SELECT e.*, 0 AS depth FROM execution e WHERE e.id = $1
+               UNION ALL
+               SELECT e.*, a.depth + 1 FROM execution e JOIN around a ON e.id = a.parent_id)
+             SELECT a.id, a.trigger_data, a.parent_id, a.parent_node, a.item_index,
+                    (SELECT CASE s.status WHEN 'waiting' THEN jsonb_array_length(s.output) END FROM step s
+                     WHERE s.execution_id = a.parent_id AND s.node_id = a.parent_node) AS items
+             FROM around a ORDER BY a.depth DESC",
+        )
+        .bind(execution)
+        .fetch_all(&mut *db)
+        .await?;
+
+        let of_loop = runs.last().and_then(|r| r.parent_node.clone());
         let mut state = Self {
-            definition,
+            definition: definition.level(of_loop.as_deref()),
             progress: HashMap::new(),
             outputs: Map::new(),
-            trigger: trigger.unwrap_or(Value::Null),
+            trigger: Value::Null,
+            item: Value::Null,
         };
-        for (node, status, output_name, output) in steps {
-            let progress = match (status.as_str(), output_name) {
-                ("succeeded", Some(name)) => {
-                    state.outputs.insert(node.clone(), output.unwrap_or(Value::Null));
-                    Progress::Done(name)
+        for run in runs {
+            let data = run.trigger_data.unwrap_or(Value::Null);
+            if let Some(node) = run.parent_node.filter(|_| run.parent_id.is_some()) {
+                state.item = json!({
+                    "item": data, "index": run.item_index, "count": run.items, "outer": state.item,
+                });
+                state.outputs.insert(node, data);
+            } else {
+                state.trigger = data;
+            }
+            let steps: Vec<(String, String, Option<String>, Option<Value>)> = sqlx::query_as(
+                "SELECT node_id, status, output_name, output FROM step WHERE execution_id = $1",
+            )
+            .bind(run.id)
+            .fetch_all(&mut *db)
+            .await?;
+            for (node, status, output_name, output) in steps {
+                let progress = match (status.as_str(), output_name) {
+                    ("succeeded", Some(name)) => {
+                        state.outputs.insert(node.clone(), output.unwrap_or(Value::Null));
+                        Progress::Done(name)
+                    }
+                    ("skipped", _) => Progress::Skipped,
+                    _ => Progress::Open,
+                };
+                if run.id == execution {
+                    state.progress.insert(node, progress);
                 }
-                ("skipped", _) => Progress::Skipped,
-                _ => Progress::Open,
-            };
-            state.progress.insert(node, progress);
+            }
+        }
+        // What the start step passed on, as soon as it has run.
+        if let Some(output) = definition.trigger().and_then(|n| state.outputs.get(&n.id)) {
+            state.trigger = output.clone();
+        }
+        if let Some(node) = of_loop {
+            state.progress.insert(node, Progress::Done("each".into()));
         }
         Ok(Some(state))
     }
@@ -635,13 +706,15 @@ impl State {
                 .into(),
             _ => sources.first().map_or(Value::Null, |id| output(id)),
         };
-        let start = self.definition.trigger().and_then(|n| self.outputs.get(&n.id));
-        let trigger = start.unwrap_or(&self.trigger).clone();
-        Map::from_iter([
+        let mut scope = Map::from_iter([
             ("input".into(), input),
-            ("trigger".into(), trigger),
+            ("trigger".into(), self.trigger.clone()),
             ("steps".into(), Value::Object(self.outputs.clone())),
-        ])
+        ]);
+        if !self.item.is_null() {
+            scope.insert("loop".into(), self.item.clone());
+        }
+        scope
     }
 }
 
@@ -750,6 +823,17 @@ pub async fn settle(db: &mut PgConnection, execution: Uuid, node: &str, ending: 
         return Ok(());
     };
     let next = advance(&state.definition, &state.progress);
+    queue(db, execution, &next).await?;
+    let still_open = state.progress.values().any(|p| *p == Progress::Open);
+    if next.ready.is_empty() && !still_open {
+        finish(db, execution, "succeeded").await
+    } else {
+        Ok(())
+    }
+}
+
+/// Adds the steps that were just decided. The caller holds the lock on the run, or has just created it.
+pub async fn queue(db: &mut PgConnection, execution: Uuid, next: &Advance) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO step (execution_id, node_id, status) SELECT $1, node, 'queued' FROM unnest($2::text[]) node",
     )
@@ -765,35 +849,13 @@ pub async fn settle(db: &mut PgConnection, execution: Uuid, node: &str, ending: 
     .bind(&next.skipped)
     .execute(&mut *db)
     .await?;
-    let still_open = state.progress.values().any(|p| *p == Progress::Open);
-    if next.ready.is_empty() && !still_open {
-        finish(db, execution, "succeeded").await
-    } else {
-        Ok(())
-    }
+    Ok(())
 }
 
 /// Ends the run and everything in it that is still open.
 async fn finish(db: &mut PgConnection, execution: Uuid, status: &str) -> sqlx::Result<()> {
-    sqlx::query(
-        "UPDATE step SET status = 'cancelled', finished_at = now(), lease_until = NULL, at_risk = false
-         WHERE execution_id = $1 AND status IN ('queued', 'running', 'waiting', 'uncertain')",
-    )
-    .bind(execution)
-    .execute(&mut *db)
-    .await?;
-    sqlx::query(
-        "UPDATE step_attempt SET outcome = 'cancelled', finished_at = now() WHERE execution_id = $1 AND outcome IS NULL",
-    )
-    .bind(execution)
-    .execute(&mut *db)
-    .await?;
-    sqlx::query("UPDATE execution SET status = $2, finished_at = now() WHERE id = $1")
-        .bind(execution)
-        .bind(status)
-        .execute(db)
-        .await?;
-    Ok(())
+    loops::close(db, &[execution], status).await?;
+    loops::end_items(db, execution, None).await
 }
 
 /// Stops a run. Returns false if it has already ended. A request that is on its way cannot be called back.
@@ -835,6 +897,35 @@ pub async fn freeze(db: &mut PgConnection, workflow: Uuid, definition: &Definiti
 /// More unfinished runs than this mean that a workflow starts faster than it ends, so no further one starts.
 pub const MAX_OPEN_RUNS: i64 = 100;
 
+/// Creates a run without steps. Returns nothing if too many runs are open.
+pub async fn create(
+    db: &mut PgConnection,
+    workflow: Uuid,
+    version: Uuid,
+    trigger: &str,
+    data: Option<Value>,
+) -> sqlx::Result<Option<Uuid>> {
+    let open: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM execution WHERE workflow_id = $1 AND status = 'running' AND parent_id IS NULL",
+    )
+    .bind(workflow)
+    .fetch_one(&mut *db)
+    .await?;
+    if open >= MAX_OPEN_RUNS {
+        return Ok(None);
+    }
+    sqlx::query_scalar(
+        "INSERT INTO execution (workflow_id, version_id, trigger, trigger_data) VALUES ($1, $2, $3, $4) RETURNING id",
+    )
+    .bind(workflow)
+    .bind(version)
+    .bind(trigger)
+    .bind(data)
+    .fetch_one(db)
+    .await
+    .map(Some)
+}
+
 /// Creates a run and queues its start step. Returns nothing if too many runs are open.
 pub async fn start(
     db: &mut PgConnection,
@@ -843,41 +934,29 @@ pub async fn start(
     trigger: &str,
     data: Option<Value>,
 ) -> sqlx::Result<Option<Uuid>> {
-    let open: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM execution WHERE workflow_id = $1 AND status = 'running'")
-            .bind(workflow)
-            .fetch_one(&mut *db)
-            .await?;
-    if open >= MAX_OPEN_RUNS {
+    let Some(execution) = create(db, workflow, version, trigger, data).await? else {
         return Ok(None);
-    }
+    };
     let definition: sqlx::types::Json<Definition> =
         sqlx::query_scalar("SELECT definition FROM workflow_version WHERE id = $1")
             .bind(version)
             .fetch_one(&mut *db)
             .await?;
-    let execution: Uuid = sqlx::query_scalar(
-        "INSERT INTO execution (workflow_id, version_id, trigger, trigger_data) VALUES ($1, $2, $3, $4) RETURNING id",
-    )
-    .bind(workflow)
-    .bind(version)
-    .bind(trigger)
-    .bind(data)
-    .fetch_one(&mut *db)
-    .await?;
-    sqlx::query("INSERT INTO step (execution_id, node_id, status) VALUES ($1, $2, 'queued')")
-        .bind(execution)
-        .bind(definition.trigger().map(|n| n.id.as_str()))
-        .execute(db)
-        .await?;
+    let first = Advance {
+        ready: definition.trigger().map(|n| n.id.clone()).into_iter().collect(),
+        skipped: Vec::new(),
+    };
+    queue(db, execution, &first).await?;
     Ok(Some(execution))
 }
 
 pub async fn delete_old_runs(db: &PgPool, days: u32) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM execution WHERE finished_at < now() - make_interval(days => $1)")
-        .bind(i32::try_from(days).unwrap_or(i32::MAX))
-        .execute(db)
-        .await?;
+    sqlx::query(
+        "DELETE FROM execution WHERE finished_at < now() - make_interval(days => $1) AND parent_id IS NULL",
+    )
+    .bind(i32::try_from(days).unwrap_or(i32::MAX))
+    .execute(db)
+    .await?;
     Ok(())
 }
 
