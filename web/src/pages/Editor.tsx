@@ -6,6 +6,7 @@ import { api, ApiError } from '../api.ts';
 import { Canvas, fromFlowEdge, Icon, toFlowEdge, toFlowNode, type CanvasNode } from '../Canvas.tsx';
 import { formatDate } from '../format.ts';
 import { Button, Failed, Field, fieldError, formError, Loading, Notice, TextArea } from '../ui.tsx';
+import { CredentialInput } from '../CredentialInput.tsx';
 import { ScheduleInput } from '../ScheduleInput.tsx';
 import { ADDABLE, ancestors, DEFAULT_POLICY, emptyKind, freeId, isTrigger, outputsOf, TRIGGERS, TYPES, type Definition, type Edge, type HttpConfig, type Kind, type Policy, type StepType, type Workflow } from '../workflow.ts';
 
@@ -44,12 +45,12 @@ function DelayInput({ seconds, onChange }: { seconds: number; onChange: (seconds
   );
 }
 
-function Config({ kind, onChange, onValid }: { kind: Kind; onChange: (kind: Kind) => void; onValid: (valid: boolean) => void }) {
+function Config({ workflow, kind, onChange, onValid }: { workflow: string; kind: Kind; onChange: (kind: Kind) => void; onValid: (valid: boolean) => void }) {
   switch (kind.type) {
     case 'manual': return <JsonInput label="Input data" hint="JSON. Later steps can read it as “trigger”." value={kind.config.input} onValid={onValid} onChange={(input) => onChange({ type: 'manual', config: { input } })} />;
     case 'schedule': return <ScheduleInput {...kind.config} onChange={(config) => onChange({ type: 'schedule', config })} />;
     case 'webhook': return <JsonInput label="Sample request" hint="JSON, used when you press Run. A real request has the same parts: body, query and headers." value={kind.config.sample} onValid={onValid} onChange={(sample) => onChange({ type: 'webhook', config: { sample } })} />;
-    case 'http': return <HttpInput config={kind.config} onChange={(config) => onChange({ type: 'http', config })} />;
+    case 'http': return <HttpInput workflow={workflow} config={kind.config} onChange={(config) => onChange({ type: 'http', config })} />;
     case 'set': {
       const { fields } = kind.config;
       const change = (next: typeof fields) => onChange({ type: 'set', config: { fields: next } });
@@ -77,7 +78,7 @@ function Config({ kind, onChange, onValid }: { kind: Kind; onChange: (kind: Kind
   }
 }
 
-function HttpInput({ config, onChange }: { config: HttpConfig; onChange: (config: HttpConfig) => void }) {
+function HttpInput({ workflow, config, onChange }: { workflow: string; config: HttpConfig; onChange: (config: HttpConfig) => void }) {
   const set = (part: Partial<HttpConfig>) => onChange({ ...config, ...part });
   const { method, headers } = config;
   return (
@@ -88,7 +89,7 @@ function HttpInput({ config, onChange }: { config: HttpConfig; onChange: (config
         </select>
         <div className="min-w-0 flex-1"><Field label="Address" spellCheck={false} placeholder="https://api.example.com/jobs" value={config.url} onChange={(e) => set({ url: e.target.value })} /></div>
       </div>
-      <p className="text-sm text-dim">Do not put passwords or keys here yet. They would be stored without encryption and shown in the data of each run.</p>
+      <CredentialInput workflow={workflow} value={config.credential} onChange={(credential) => set({ credential })} />
       <fieldset className="grid gap-2">
         <legend className="mb-1.5 font-medium">Headers</legend>
         {headers.map((h, i) => (
@@ -358,7 +359,7 @@ function Loaded({ workflow, reload }: { workflow: Workflow; reload: () => void }
                   </select>
                 </div>
               )}
-              <Config key={selected.data.kind.type} kind={selected.data.kind} onValid={setValid} onChange={(kind) => edit(selected.id, { kind })} />
+              <Config key={selected.data.kind.type} workflow={workflow.id} kind={selected.data.kind} onValid={setValid} onChange={(kind) => edit(selected.id, { kind })} />
               {!isTrigger(selected.data.kind.type) && <PolicyInput type={selected.data.kind.type} policy={selected.data.policy ?? DEFAULT_POLICY} onChange={(policy) => changePolicy(selected.id, policy)} />}
               {selected.data.kind.type === 'webhook' && (active || workflow.hasHook) && <div><Button kind="quiet" disabled={busy} onClick={() => { if (window.confirm('Create a new address? The old one stops working at once.')) newHook.mutate(); }}>New webhook address</Button></div>}
               <Names node={selected} edges={edges} />

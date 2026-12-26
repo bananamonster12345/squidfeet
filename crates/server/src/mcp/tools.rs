@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use crate::{
     app::App,
+    credentials,
     error::{AppError, Body, Result},
     keys::Level,
     sessions::Actor,
@@ -81,6 +82,12 @@ const TOOLS: &[Tool] = &[
         description: "Lists what is wrong with a definition, without saving it. An empty list means that it can run.",
         properties: || json!({ "definition": definition() }),
         required: &["definition"],
+        ..READ
+    },
+    Tool {
+        name: "list_credentials",
+        title: "List credentials",
+        description: "Lists the stored logins for other services: ID, name, hosts, and the workflows that may use each one. It never shows a secret. Only the owner can store a credential or allow a workflow to use it.",
         ..READ
     },
     Tool {
@@ -318,6 +325,7 @@ pub async fn call(app: &App, actor: &Actor, level: Level, name: &str, args: Valu
         "list_workflows" => list_workflows(app, actor, args).await,
         "get_workflow" => get_workflow(app, actor, args).await,
         "check_workflow" => check_workflow(args),
+        "list_credentials" => list_credentials(app, actor, args).await,
         "list_runs" => list_runs(app, actor, args).await,
         "get_run" => get_run(app, actor, args).await,
         "get_step" => get_step(app, actor, args).await,
@@ -339,6 +347,12 @@ async fn list_workflows(app: &App, actor: &Actor, args: Value) -> Result<Value> 
     parse::<Nothing>(args)?;
     let Json(workflows) = workflows::list(State(app.clone()), actor.clone()).await?;
     Ok(json!({ "workflows": workflows }))
+}
+
+async fn list_credentials(app: &App, actor: &Actor, args: Value) -> Result<Value> {
+    parse::<Nothing>(args)?;
+    let Json(credentials) = credentials::list(State(app.clone()), actor.clone()).await?;
+    Ok(json!({ "credentials": credentials }))
 }
 
 async fn get_workflow(app: &App, actor: &Actor, args: Value) -> Result<Value> {

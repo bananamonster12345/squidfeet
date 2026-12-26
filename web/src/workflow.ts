@@ -2,7 +2,9 @@ import { formatDuration } from './format.ts';
 
 /** The same shapes as in crates/engine/src/definition.rs. */
 export interface Field { name: string; value: unknown }
-export interface HttpConfig { method: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; url: string; headers: { name: string; value: string }[]; body: string; repeatable: boolean }
+export interface HttpConfig { method: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; url: string; headers: { name: string; value: string }[]; body: string; repeatable: boolean; credential?: string }
+/** What an attempt sent. The credential is its name. */
+export interface SentRequest { method: string; url: string; headers: { name: string; value: string }[]; body: string | null; credential: string | null }
 export interface Policy { attempts: number; waitSeconds: number; timeoutSeconds: number; onError: 'stop' | 'continue' }
 export const DEFAULT_POLICY: Policy = { attempts: 1, waitSeconds: 10, timeoutSeconds: 30, onError: 'stop' };
 export type Kind =
@@ -35,7 +37,7 @@ export interface StepRow {
 }
 /** A failure that the run handled on its error path is still shown as a failure. */
 export const shownStatus = (s: StepRow): StepStatus => (s.outputName === 'error' ? 'failed' : s.status);
-export interface Attempt { nodeId: string; attempt: number; startedAt: string; finishedAt: string | null; outcome: 'completed' | 'failed' | 'interrupted' | 'uncertain' | 'cancelled' | null; error: string | null }
+export interface Attempt { nodeId: string; attempt: number; startedAt: string; finishedAt: string | null; outcome: 'completed' | 'failed' | 'interrupted' | 'uncertain' | 'cancelled' | null; error: string | null; request: SentRequest | null }
 export interface RunDetail { run: Run; definition: Definition; steps: StepRow[]; attempts: Attempt[] }
 
 interface TypeInfo { label: string; about: string; outputs: string[]; icon: string }

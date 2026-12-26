@@ -18,6 +18,7 @@ use squidfeet::{
     app::{App, router},
     config::PublicAddress,
     http::Http,
+    vault::Vault,
     worker::Worker,
 };
 use tower::ServiceExt;
@@ -60,6 +61,7 @@ fn application(db: PgPool, address: &str) -> Router {
         web_dir: None,
         started: Instant::now(),
         wake: Arc::default(),
+        vault: vault(),
         mcp_limiter: Arc::default(),
     })
 }
@@ -146,6 +148,10 @@ pub fn http() -> Http {
     Http::new("127.0.0.1").unwrap()
 }
 
+pub fn vault() -> Vault {
+    Vault::from_hex(&"0f".repeat(32)).unwrap()
+}
+
 /// A signed-in owner.
 pub struct Api {
     pub client: Client,
@@ -210,7 +216,7 @@ impl Api {
     }
 
     pub fn worker(&self) -> Worker {
-        Worker::new(self.client.db.clone(), Arc::default(), http())
+        Worker::new(self.client.db.clone(), Arc::default(), http(), vault())
     }
 
     /// Waits until the database has undone the open transaction of a worker that was killed.

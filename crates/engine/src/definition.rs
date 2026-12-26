@@ -160,6 +160,9 @@ pub enum Kind {
         /// The person states that sending the request twice does no harm.
         #[serde(default)]
         repeatable: bool,
+        /// The ID of the credential that the request needs. The definition never holds the secret.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        credential: Option<String>,
     },
 }
 

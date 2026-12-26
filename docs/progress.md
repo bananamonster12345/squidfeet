@@ -7,6 +7,7 @@
 | 2. Workflow engine, part 1: draw and run | Built, in review | Tests below |
 | Automation: schedules, webhooks, HTTP step, retries, error path, stop | Built, in review | Tests below |
 | MCP server: AI apps list, build, run and inspect workflows | Built, in review | Tests below |
+| Encrypted credentials for HTTP steps | Built, in review | Tests below |
 | Rest of phase 2, and 3 to 8 | Not started | [New order](development-roadmap.md) |
 
 ## Phase 1 acceptance
@@ -55,8 +56,19 @@ Measured on 2026-12-24 in the Docker installation on a small cloud machine: 5 ki
 | The guide for AI apps has no mistakes in its example | `the_guide_is_right` |
 | A person sees and approves what an AI app built | Browser test |
 
+## Credentials acceptance
+
+| Criterion | Proof |
+|---|---|
+| A planted secret appears nowhere in the database (T9) | `a_planted_secret_reaches_only_the_service`: 4 kinds, a service that repeats the secret, all tables searched |
+| A stolen backup or log reveals no secret (T7) | `scripts/acceptance.sh` searches both |
+| Changed or swapped records are refused (T8) | `a_changed_or_swapped_record_is_not_used`, and each changed byte in `vault.rs` |
+| No permission, no secret, also if it is taken away during a run | `a_credential_needs_permission_and_the_right_host` |
+| An AI app cannot give permission | `wrong_input_is_explained_and_an_ai_app_cannot_give_permission` |
+| Credentials work after a move to a new computer | `scripts/acceptance.sh` restores the backup and the master key, then runs the workflow |
+
 ## Next
-Encrypted credentials, then the MCP client step. See the [order](development-roadmap.md).
+The MCP client step, then loops, replay, import and export. See the [order](development-roadmap.md).
 
 ## Open question
 - Request written permission from MyCareersFuture?
@@ -66,5 +78,6 @@ Encrypted credentials, then the MCP client step. See the [order](development-roa
 - SmartRecruiters access without a key.
 - Whether Adzuna treats a private dashboard as personal use.
 - Google "Personal" project type with a Gmail scope, end to end.
+- A credential with a real outside service. The tests use a local one.
 - A conversation in which Claude builds a workflow by itself. Claude Desktop and other AI apps.
 - Automated tests on Windows and macOS, on ARM processors, and behind a reverse proxy.

@@ -6,6 +6,7 @@ test.describe.configure({ mode: 'serial' });
 
 const PASSWORD = 'an acceptance password';
 const NEW_PASSWORD = 'another acceptance password';
+const SECRET = process.env.E2E_SECRET ?? 'planted-secret-for-a-local-test';
 const shot = (page: Page, name: string) =>
   process.env.SCREENSHOTS ? page.screenshot({ path: `${process.env.SCREENSHOTS}/${name}.png`, fullPage: true }) : null;
 
@@ -29,6 +30,11 @@ test('after a restore, the restored account works and old sessions do not', asyn
   await signIn(page, NEW_PASSWORD);
   await page.getByRole('link', { name: 'Activity', exact: true }).click();
   await expect(page.getByText('Backup restored')).toBeVisible();
+  // The credential can be decrypted, because the master key was restored too.
+  await page.getByRole('link', { name: 'Workflows', exact: true }).click();
+  await page.getByRole('link', { name: 'With a login' }).click();
+  await page.getByRole('button', { name: 'Run', exact: true }).click();
+  await expect(page.locator('main header').getByText('Done')).toBeVisible();
   await page.getByRole('link', { name: 'Settings' }).click();
   await expect(page.getByText('(this browser)')).toBeVisible();
   await expect(page.getByRole('button', { name: 'End session' })).toHaveCount(0);
@@ -57,14 +63,14 @@ test.describe('new install', () => {
   test('every page opens, also from its address, and nothing overflows on a phone', async ({ page }) => {
     await signIn(page, PASSWORD);
     await expect(page.getByRole('heading', { level: 1 })).toContainText('check');
-    for (const [name, path] of [['Workflows', '/workflows'], ['Runs', '/runs'], ['Activity', '/activity'], ['Settings', '/settings'], ['Overview', '/']] as const) {
+    for (const [name, path] of [['Workflows', '/workflows'], ['Runs', '/runs'], ['Credentials', '/credentials'], ['Activity', '/activity'], ['Settings', '/settings'], ['Overview', '/']] as const) {
       await page.getByRole('link', { name, exact: true }).click();
       await expect(page).toHaveURL(path);
       await page.reload();
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
     }
     await page.setViewportSize({ width: 360, height: 740 });
-    for (const path of ['/', '/workflows', '/runs', '/activity', '/settings']) {
+    for (const path of ['/', '/workflows', '/runs', '/credentials', '/activity', '/settings']) {
       await page.goto(path);
       await expect(page.getByRole('heading', { level: 2 }).first()).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), path).toBeLessThanOrEqual(0);
@@ -358,6 +364,55 @@ test.describe('new install', () => {
     console.log(`${kills} kills, ${RUNS * (STEPS + 2)} steps, ${interrupted} attempts interrupted, every step completed once`);
     expect(kills).toBeGreaterThan(1);
     await call('DELETE', `/workflows/${id}`);
+  });
+
+  test('a stored credential is used only where it was allowed, and is never shown', async ({ page }) => {
+    await signIn(page, PASSWORD);
+    await page.getByRole('link', { name: 'Credentials' }).click();
+    await page.getByRole('button', { name: 'Add credential' }).click();
+    const base = new URL(process.env.E2E_ALLOWED!);
+    await page.getByLabel('Name', { exact: true }).fill('Acceptance service');
+    await page.getByLabel('How the service expects it').selectOption('Key in a header');
+    await page.getByLabel('Name of the header').fill('X-Api-Key');
+    await page.getByLabel('Key', { exact: true }).fill('short');
+    await page.getByLabel('Only for these hosts').fill('*.example.com');
+    await page.getByRole('button', { name: 'Store credential' }).click();
+    await expect(page.getByText('Use at least 6 characters.')).toBeVisible();
+    await expect(page.getByText('Enter only hosts')).toBeVisible();
+    await page.getByLabel('Key', { exact: true }).fill(SECRET);
+    await page.getByLabel('Only for these hosts').fill(base.host);
+    await page.getByRole('button', { name: 'Store credential' }).click();
+    await expect(page.getByText('No workflow may use it yet.')).toBeVisible();
+
+    await page.getByRole('link', { name: 'Workflows', exact: true }).click();
+    await page.getByLabel('Name').fill('With a login');
+    await page.getByRole('button', { name: 'Create workflow' }).click();
+    const canvas = page.getByRole('region', { name: 'Canvas' });
+    const panel = page.getByRole('complementary', { name: 'Step settings' });
+    await canvas.locator('[data-id="start"]').click();
+    await page.getByRole('group', { name: 'Add a step' }).getByRole('button', { name: 'HTTP request' }).click();
+    await panel.getByLabel('Address').fill(`${process.env.E2E_ALLOWED}/api/health/ready`);
+    await panel.getByLabel('Credential').selectOption('Acceptance service');
+    await page.getByRole('button', { name: 'Save and run' }).click();
+    await expect(page.getByText('nobody has allowed this workflow to use it')).toBeVisible();
+    await shot(page, 'credential-not-allowed');
+    await panel.getByRole('button', { name: 'Allow this workflow to use it' }).click();
+    await expect(panel.getByText('Allowed for this workflow.')).toBeVisible();
+    await page.getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(page.locator('main header').getByText('Done')).toBeVisible();
+    await canvas.locator('[data-id="http_1"]').click();
+    await page.getByRole('complementary', { name: 'Step details' }).locator('summary').click();
+    await expect(page.getByText('With the credential “Acceptance service”')).toBeVisible();
+    await shot(page, 'credential-run');
+    expect(await page.content()).not.toContain(SECRET);
+
+    await page.getByRole('link', { name: 'Credentials' }).click();
+    await expect(page.getByRole('list', { name: 'Workflows that may use Acceptance service' })).toContainText('With a login');
+    await shot(page, 'credentials');
+    await page.getByRole('button', { name: 'Replace Acceptance service' }).click();
+    await expect(page.getByLabel('Key', { exact: true })).toHaveValue('');
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    // The workflow stays, because the restored installation runs it again.
   });
 
   test('change the name and password, and end another session', async ({ page, browser }) => {

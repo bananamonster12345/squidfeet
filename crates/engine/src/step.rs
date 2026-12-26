@@ -40,6 +40,7 @@ pub struct Request {
     pub body: Option<Value>,
     /// Whether it may be sent again when nobody knows if it arrived.
     pub repeatable: bool,
+    pub credential: Option<String>,
 }
 
 /// Runs a step. `scope` holds `input`, `trigger` and `steps` for expressions.
@@ -64,6 +65,7 @@ pub fn run(kind: &Kind, scope: &Map<String, Value>) -> Result<Outcome, String> {
             headers,
             body,
             repeatable,
+            credential,
         } => {
             let text = |what: &str, value: &str| match evaluate(&json!(value), scope) {
                 Ok(Value::String(text)) => Ok(text),
@@ -90,6 +92,7 @@ pub fn run(kind: &Kind, scope: &Map<String, Value>) -> Result<Outcome, String> {
                 headers,
                 body,
                 repeatable: *repeatable || method.is_idempotent(),
+                credential: credential.clone(),
             })
         }
         Kind::Set { fields } => {

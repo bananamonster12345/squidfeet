@@ -19,14 +19,15 @@ The app must run on the same computer as Squidfeet, or reach it at your [`PUBLIC
 
 | Level | Tools |
 |---|---|
-| Look | `workflow_guide`, `list_workflows`, `get_workflow`, `check_workflow`, `list_runs`, `get_run`, `get_step` |
+| Look | `workflow_guide`, `list_workflows`, `get_workflow`, `check_workflow`, `list_credentials`, `list_runs`, `get_run`, `get_step` |
 | Look and run | Also `run_workflow`, `stop_run` |
 | Look, run and build | Also `create_workflow`, `update_workflow`, `turn_on_workflow`, `turn_off_workflow` |
 
-No key can approve a step, decide about an unclear request, delete a workflow or create a key. Those need you, signed in to the web page.
+No key can approve a step, decide about an unclear request, delete a workflow, create a key, store a credential or allow a workflow to use one. Those need you, signed in to the web page.
 
 ## What to know before you give a key
 - **A key that can build can do whatever a workflow can do.** It can send requests to other services, and it can remove an approval step from a draft and run that draft. A run that already waits for you keeps its own version, so its approval cannot be removed.
+- **It never sees a stored secret, but it can use one.** An app that can build can change a workflow that you allowed to use a credential, and so send any request to the hosts of that credential. Allow a credential only where you would trust the app with that service.
 - **An AI app reads the data of your runs.** Text from a website or a webhook can contain instructions that try to mislead it. The server tells the app to treat such data only as information, but that is a request and not a protection. Give “Look and run” to an app that reads untrusted data and does not need to build.
 - **The app's provider receives what the app reads**, including the data in your runs.
 - Each change and each start by an app is in **Activity**, with the name of its key.

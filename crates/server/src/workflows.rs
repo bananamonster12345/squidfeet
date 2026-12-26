@@ -17,6 +17,7 @@ use uuid::Uuid;
 use crate::{
     app::App,
     audit::Action,
+    credentials,
     error::{AppError, Body, Fields, Result},
     sessions::Actor,
     triggers::scheduled_at,
@@ -266,6 +267,7 @@ pub async fn start_draft(app: &App, actor: &Actor, id: Uuid, data: Option<Value>
             .await?;
     let (name, Jsonb(definition)) = row.ok_or_else(|| not_found("workflow"))?;
     check_runnable(&definition)?;
+    credentials::check_allowed(&mut tx, id, &definition).await?;
     let data = data.or_else(|| match definition.trigger().map(|n| &n.kind) {
         Some(Kind::Webhook { sample }) => Some(sample.clone()),
         Some(Kind::Schedule { .. }) => Some(scheduled_at(OffsetDateTime::now_utc())),
@@ -372,6 +374,8 @@ struct Attempt {
     finished_at: Option<OffsetDateTime>,
     outcome: Option<String>,
     error: Option<String>,
+    /// What an HTTP step sent.
+    request: Option<Value>,
 }
 
 /// The lengths keep the message and the data apart, so moving text from one to the other changes the hash.
@@ -406,7 +410,7 @@ pub async fn read_run(State(app): State<App>, _actor: Actor, Path(id): Path<Uuid
         .fetch_all(&mut *tx)
         .await?;
     let attempts: Vec<Attempt> = sqlx::query_as(
-        "SELECT node_id, attempt, started_at, finished_at, outcome, error FROM step_attempt
+        "SELECT node_id, attempt, started_at, finished_at, outcome, error, request FROM step_attempt
          WHERE execution_id = $1 ORDER BY started_at, attempt",
     )
     .bind(id)

@@ -17,8 +17,11 @@ use uuid::Uuid;
 use crate::{
     auth,
     config::PublicAddress,
+    credentials,
     error::{AppError, REQUEST_ID, Result},
-    keys, mcp, system, triggers, workflows,
+    keys, mcp, system, triggers,
+    vault::Vault,
+    workflows,
 };
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -32,6 +35,7 @@ pub struct App {
     pub started: Instant,
     /// Tells the workers that a step may be due.
     pub wake: Arc<Notify>,
+    pub vault: Vault,
     pub mcp_limiter: Arc<mcp::Limiter>,
 }
 
@@ -58,6 +62,7 @@ pub fn router(app: App) -> Router {
         .merge(system::routes())
         .merge(workflows::routes())
         .merge(triggers::routes())
+        .merge(credentials::routes())
         .merge(keys::routes())
         .merge(mcp::routes())
         .fallback(web_page)

@@ -47,7 +47,15 @@ Only to public addresses. Your router, other devices, cloud metadata and the ser
 
 Redirects are followed for GET and HEAD, on the same host only, so that your headers do not reach another one.
 
-**Do not put keys into HTTP steps yet.** They would be stored without encryption and shown in run data. Encrypted credentials come next.
+## Logins for other services
+Store a key or password under **Credentials**, choose it in the HTTP step, and allow the workflow to use it. Four kinds exist: a bearer token, a key in a header, a key in the address, and a user name with password. OAuth2 is not there yet.
+
+What protects the secret:
+- **At rest** it is encrypted with AES-256-GCM. The master key is outside the database and its backups ([ADR 0006](decisions/0006-credential-encryption.md)).
+- **In use** it goes only to the hosts that you named, only over HTTPS, and only from workflows that you allowed. Private hosts in `ALLOWED_PRIVATE_HOSTS` may use plain HTTP. Redirects are not followed.
+- **In runs** you see the request and the name of the credential. If the service repeats the secret in its answer, it is replaced with `[hidden]` before anything is saved. This finds the usual encodings: percent, JSON, Base64 and hexadecimal. It cannot find a secret that the service changed in another way, for example reversed or split.
+
+A key that you type into the address, headers or body is an ordinary value, and runs show it. The permission covers the whole workflow: every HTTP step in it can use the credential, also steps that are added later.
 
 ## Limits
 | What | Limit |

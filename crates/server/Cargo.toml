@@ -12,6 +12,7 @@ workspace = true
 anyhow = "1"
 engine = { path = "../engine" }
 argon2 = "0.6"
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 base64 = "0.23"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "matched-path"] }
 axum-extra = { version = "0.12", default-features = false, features = ["cookie"] }

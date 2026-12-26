@@ -26,6 +26,8 @@ use reqwest::{
 };
 use serde_json::{Map, Value, json};
 
+use crate::credentials::Login;
+
 const MAX_REDIRECTS: usize = 5;
 
 /// Not reachable over the public internet, from the IANA special-purpose registries.
@@ -185,9 +187,45 @@ impl Http {
     }
 
     /// Sends the request once. `key` lets a service recognise a repetition.
-    pub async fn send(&self, request: &Request, key: &str, limit: Duration) -> Result<Value, Failure> {
-        let url = self.check_address(&request.url)?;
+    pub async fn send(
+        &self,
+        request: &Request,
+        login: Option<&Login>,
+        key: &str,
+        limit: Duration,
+    ) -> Result<Value, Failure> {
+        let result = self.send_open(request, login, key, limit).await;
+        let Some(login) = login else {
+            return result;
+        };
+        // Some services repeat what they receive. This is the only place where an answer can hold the secret.
+        let redactor = login.redactor();
+        match result {
+            Ok(answer) => Ok(redactor.value(answer)),
+            Err(failure) => Err(Failure {
+                message: redactor.text(&failure.message),
+                response: redactor.value(failure.response),
+                ..failure
+            }),
+        }
+    }
+
+    async fn send_open(
+        &self,
+        request: &Request,
+        login: Option<&Login>,
+        key: &str,
+        limit: Duration,
+    ) -> Result<Value, Failure> {
+        let mut url = self.check_address(&request.url)?;
         let mut headers = headers(&request.headers)?;
+        if let Some(login) = login {
+            if url.scheme() == "http" && !self.allowed.contains(url.host_str().unwrap_or_default()) {
+                let message = "A credential is only sent to an address with https, so that nobody on the way can read it.";
+                return Err(Failure::permanent(message));
+            }
+            login.apply(&mut url, &mut headers)?;
+        }
         let body = match &request.body {
             None => None,
             Some(body) => {
@@ -205,7 +243,8 @@ impl Http {
             }
         };
         let client = match request.method {
-            Method::Get | Method::Head => &self.following,
+            // A redirect could carry the secret to another port or service of the host.
+            Method::Get | Method::Head if login.is_none() => &self.following,
             _ => &self.plain,
         };
         if !request.method.is_idempotent() {
@@ -227,7 +266,7 @@ impl Http {
         receive(response, limit).await
     }
 
-    fn check_address(&self, text: &str) -> Result<Url, Failure> {
+    pub fn check_address(&self, text: &str) -> Result<Url, Failure> {
         let url =
             Url::parse(text).map_err(|e| Failure::permanent(format!("The address is not valid: {e}.")))?;
         if !matches!(url.scheme(), "http" | "https") {
@@ -390,6 +429,7 @@ mod tests {
             headers: vec![],
             body: None,
             repeatable: true,
+            credential: None,
         }
     }
 
@@ -399,7 +439,12 @@ mod tests {
     async fn a_real_certificate_is_accepted() {
         let http = Http::new("").unwrap();
         let answer = http
-            .send(&request("https://example.com/"), "key", Duration::from_secs(20))
+            .send(
+                &request("https://example.com/"),
+                None,
+                "key",
+                Duration::from_secs(20),
+            )
             .await
             .unwrap();
         assert_eq!(answer["status"], 200);
@@ -430,7 +475,7 @@ mod tests {
             "http://255.255.255.255/",
         ] {
             let failure = http
-                .send(&request(url), "key", Duration::from_secs(2))
+                .send(&request(url), None, "key", Duration::from_secs(2))
                 .await
                 .unwrap_err();
             assert!(
@@ -448,7 +493,7 @@ mod tests {
             "",
         ] {
             let failure = http
-                .send(&request(url), "key", Duration::from_secs(2))
+                .send(&request(url), None, "key", Duration::from_secs(2))
                 .await
                 .unwrap_err();
             assert_eq!(failure.delivery, Delivery::NotSent, "{url}");

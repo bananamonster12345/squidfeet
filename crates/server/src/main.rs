@@ -8,6 +8,7 @@ use squidfeet::{
     config::{self, Config},
     http::Http,
     sessions, system,
+    vault::Vault,
     worker::{self, Worker},
 };
 use tokio::{
@@ -26,8 +27,11 @@ async fn main() -> anyhow::Result<()> {
     match env::args().nth(1).as_deref() {
         None | Some("serve") => serve().await,
         Some("reset-password") => auth::reset_password(&connect().await?).await,
+        Some("show-master-key") => show_master_key(),
         Some("healthcheck") => healthcheck().await,
-        Some(other) => bail!("Unknown command: {other}. Use serve, reset-password or healthcheck."),
+        Some(other) => {
+            bail!("Unknown command: {other}. Use serve, reset-password, show-master-key or healthcheck.")
+        }
     }
 }
 
@@ -75,7 +79,8 @@ async fn serve() -> anyhow::Result<()> {
 
     let wake = Arc::<Notify>::default();
     let http = Http::new(&config.allowed_private_hosts)?;
-    let worker = Worker::new(db.clone(), wake.clone(), http);
+    let vault = Vault::from_file(&config.master_key_file)?;
+    let worker = Worker::new(db.clone(), wake.clone(), http, vault.clone());
     tokio::spawn(worker.clone().keep_forever());
     for _ in 0..WORKERS {
         tokio::spawn(worker.clone().run_forever());
@@ -103,6 +108,7 @@ async fn serve() -> anyhow::Result<()> {
         web_dir: config.web_dir.map(Arc::new),
         started: Instant::now(),
         wake,
+        vault,
         mcp_limiter: Arc::default(),
     };
     let (mut terminate, mut interrupt) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
@@ -115,6 +121,14 @@ async fn serve() -> anyhow::Result<()> {
     })
     .await?;
     db.close().await;
+    Ok(())
+}
+
+/// Backups do not contain this key, so that a stolen backup reveals no secret.
+fn show_master_key() -> anyhow::Result<()> {
+    let path = Config::from_env()?.master_key_file;
+    Vault::from_file(&path)?;
+    println!("{}", std::fs::read_to_string(path)?.trim());
     Ok(())
 }
 

@@ -25,6 +25,11 @@ pub enum Action {
     ApprovalDecided,
     AccessKeyCreated,
     AccessKeyDeleted,
+    CredentialCreated,
+    CredentialChanged,
+    CredentialDeleted,
+    CredentialAllowed,
+    CredentialDisallowed,
 }
 
 impl Action {
@@ -50,6 +55,11 @@ impl Action {
             Self::ApprovalDecided => "approval.decided",
             Self::AccessKeyCreated => "access_key.created",
             Self::AccessKeyDeleted => "access_key.deleted",
+            Self::CredentialCreated => "credential.created",
+            Self::CredentialChanged => "credential.changed",
+            Self::CredentialDeleted => "credential.deleted",
+            Self::CredentialAllowed => "credential.allowed",
+            Self::CredentialDisallowed => "credential.disallowed",
         }
     }
 }

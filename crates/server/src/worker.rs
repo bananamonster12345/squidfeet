@@ -22,7 +22,7 @@ use std::{
 use engine::{
     definition::{Definition, Kind},
     schedule::{Progress, advance, live_sources},
-    step::{Outcome, has_null_character, run},
+    step::{Outcome, Request, has_null_character, run},
 };
 use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, PgPool};
@@ -30,8 +30,10 @@ use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::{
+    credentials::{self, Login},
     http::{Delivery, Failure, Http},
     triggers,
+    vault::Vault,
 };
 
 /// A step that was interrupted this often probably causes the crashes itself.
@@ -43,6 +45,7 @@ pub struct Worker {
     lease: Duration,
     wake: Arc<Notify>,
     http: Http,
+    vault: Vault,
     /// For tests only: the number of checkpoints until the worker stops as if it had been killed.
     kill_after: Option<Arc<AtomicI64>>,
 }
@@ -88,23 +91,24 @@ struct Claim {
 }
 
 impl Worker {
-    pub fn new(db: PgPool, wake: Arc<Notify>, http: Http) -> Self {
+    pub fn new(db: PgPool, wake: Arc<Notify>, http: Http, vault: Vault) -> Self {
         Self {
             db,
             lease: Duration::from_secs(30),
             wake,
             http,
+            vault,
             kill_after: None,
         }
     }
 
     /// A worker that disappears at its `checkpoint`-th opportunity. Its leases end at once.
-    pub fn doomed(db: PgPool, http: Http, checkpoint: i64) -> Self {
+    pub fn doomed(db: PgPool, http: Http, vault: Vault, checkpoint: i64) -> Self {
         let kill_after = Some(Arc::new(AtomicI64::new(checkpoint)));
         Self {
             lease: Duration::ZERO,
             kill_after,
-            ..Self::new(db, Arc::default(), http)
+            ..Self::new(db, Arc::default(), http, vault)
         }
     }
 
@@ -306,14 +310,27 @@ impl Worker {
         let result = match result {
             Ok(Outcome::Send(request)) => {
                 let limit = Duration::from_secs(step.policy.timeout_seconds);
-                if !self.announce(&claim, limit, !request.repeatable).await? {
+                let login = self.login(*execution, &request).await?;
+                let name = login
+                    .as_ref()
+                    .ok()
+                    .and_then(Option::as_ref)
+                    .map(|l| l.name.as_str());
+                let trace = describe(&request, name);
+                if !self
+                    .announce(&claim, limit, login.is_ok() && !request.repeatable, &trace)
+                    .await?
+                {
                     return Ok(());
                 }
                 self.checkpoint()?;
-                let answer = self
-                    .http
-                    .send(&request, &format!("{execution}-{node}"), limit)
-                    .await;
+                let answer = match login {
+                    Ok(login) => {
+                        let key = format!("{execution}-{node}");
+                        self.http.send(&request, login.as_ref(), &key, limit).await
+                    }
+                    Err(refused) => Err(refused),
+                };
                 self.checkpoint()?;
                 answer
                     .map(Done::Data)
@@ -406,25 +423,73 @@ impl Worker {
 
     /// Records that a request is about to be sent, and extends the lease beyond the time limit. Returns
     /// false if the step no longer belongs to this worker, for example because the run was stopped.
-    async fn announce(&self, claim: &Claim, limit: Duration, at_risk: bool) -> Result<bool, Stop> {
+    async fn announce(
+        &self,
+        claim: &Claim,
+        limit: Duration,
+        at_risk: bool,
+        request: &Value,
+    ) -> Result<bool, Stop> {
         let lease = if self.kill_after.is_some() {
             self.lease
         } else {
             limit + Duration::from_secs(15)
         };
         let changed = sqlx::query(
-            "UPDATE step SET lease_until = now() + make_interval(secs => $4), at_risk = $5
-             WHERE execution_id = $1 AND node_id = $2 AND attempt = $3 AND status = 'running'",
+            "WITH mine AS (
+               UPDATE step SET lease_until = now() + make_interval(secs => $4), at_risk = $5
+               WHERE execution_id = $1 AND node_id = $2 AND attempt = $3 AND status = 'running'
+               RETURNING execution_id, node_id, attempt)
+             UPDATE step_attempt a SET request = $6 FROM mine m
+             WHERE (a.execution_id, a.node_id, a.attempt) = (m.execution_id, m.node_id, m.attempt)",
         )
         .bind(claim.execution)
         .bind(&claim.node)
         .bind(claim.attempt)
         .bind(lease.as_secs_f64())
         .bind(at_risk)
+        .bind(request)
         .execute(&self.db)
         .await?;
         Ok(changed.rows_affected() == 1)
     }
+
+    /// The credential of a request, or the reason why it must not be used.
+    async fn login(
+        &self,
+        execution: Uuid,
+        request: &Request,
+    ) -> Result<Result<Option<Login>, Failure>, Stop> {
+        let Some(id) = &request.credential else {
+            return Ok(Ok(None));
+        };
+        Ok(match self.http.check_address(&request.url) {
+            Ok(url) => credentials::open(&self.db, &self.vault, execution, id, &url)
+                .await?
+                .map(Some),
+            Err(refused) => Err(refused),
+        })
+    }
+}
+
+/// What the run shows about a request. A long body is cut, because the steps before it hold the data.
+fn describe(request: &Request, credential: Option<&str>) -> Value {
+    let body = request.body.as_ref().map(|body| {
+        let text = body.as_str().map_or_else(|| body.to_string(), str::to_owned);
+        match text.char_indices().nth(10_000) {
+            Some((end, _)) => format!("{}… (cut)", &text[..end]),
+            None => text,
+        }
+    });
+    let headers: Vec<Value> = request
+        .headers
+        .iter()
+        .map(|(name, value)| json!({ "name": clean(name), "value": clean(value) }))
+        .collect();
+    json!({
+        "method": request.method.name(), "url": clean(&request.url), "headers": headers,
+        "body": body.as_deref().map(clean), "credential": credential,
+    })
 }
 
 /// What a step produced.
@@ -797,7 +862,12 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        let slow = Worker::new(db.clone(), Arc::default(), Http::new("").unwrap());
+        let slow = Worker::new(
+            db.clone(),
+            Arc::default(),
+            Http::new("").unwrap(),
+            Vault::from_hex(&"00".repeat(32)).unwrap(),
+        );
         let claim = slow.claim().await.unwrap().unwrap();
         sqlx::query("UPDATE step SET lease_until = now() - interval '1 second'")
             .execute(&db)

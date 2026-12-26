@@ -6,7 +6,7 @@ import { Canvas, Icon, toFlowEdge, toFlowNode } from '../Canvas.tsx';
 import { formatDate, formatSpan } from '../format.ts';
 import { Button, Failed, Loading, Notice, StatusMark } from '../ui.tsx';
 import { STARTED } from './Runs.tsx';
-import { shownStatus, TYPES, type Attempt, type RunDetail, type StepRow } from '../workflow.ts';
+import { shownStatus, TYPES, type Attempt, type RunDetail, type SentRequest, type StepRow } from '../workflow.ts';
 
 const OUTCOMES = { completed: 'Completed', failed: 'Failed', interrupted: 'Interrupted, the server stopped', uncertain: 'Unclear', cancelled: 'Stopped' };
 
@@ -60,6 +60,21 @@ function DecideUncertain({ run, step }: { run: string; step: StepRow }) {
   );
 }
 
+/** Exactly what left the server, except for the secret. */
+function Sent({ request }: { request: SentRequest }) {
+  return (
+    <details className="mt-1 text-ink">
+      <summary className="cursor-pointer font-mono text-[13px] break-all">{request.method} {request.url}</summary>
+      <div className="mt-1.5 grid gap-1 rounded-md border border-line bg-ground p-3 font-mono text-[13px]">
+        {request.credential && <p className="font-sans text-sm text-dim">With the credential “{request.credential}”</p>}
+        {request.headers.map((h, i) => <p key={i} className="break-all">{h.name}: {h.value}</p>)}
+        {request.body !== null && <pre tabIndex={0} aria-label="Body" className="max-h-48 overflow-auto whitespace-pre-wrap">{request.body}</pre>}
+        {!request.credential && !request.headers.length && request.body === null && <p className="font-sans text-sm text-dim">Without credential, headers or body.</p>}
+      </div>
+    </details>
+  );
+}
+
 function Details({ run, step, attempts }: { run: string; step: StepRow | undefined; attempts: Attempt[] }) {
   if (!step) return <p className="text-dim">The run has not reached this step.</p>;
   if (step.status === 'skipped') return <p className="text-dim">The run took another branch, so this step did not run.</p>;
@@ -79,7 +94,7 @@ function Details({ run, step, attempts }: { run: string; step: StepRow | undefin
         <section>
           <h3 className="mb-1.5 font-medium">Attempts</h3>
           <ol className="grid gap-1 text-dim">
-            {attempts.map((a) => <li key={a.attempt}>{a.attempt}. {a.outcome ? OUTCOMES[a.outcome] : 'Running'}, {formatDate(a.startedAt)}{a.finishedAt && `, ${formatSpan(a.startedAt, a.finishedAt)}`}{a.error && <span className="block break-words text-error">{a.error}</span>}</li>)}
+            {attempts.map((a) => <li key={a.attempt}>{a.attempt}. {a.outcome ? OUTCOMES[a.outcome] : 'Running'}, {formatDate(a.startedAt)}{a.finishedAt && `, ${formatSpan(a.startedAt, a.finishedAt)}`}{a.error && <span className="block break-words text-error">{a.error}</span>}{a.request && <Sent request={a.request} />}</li>)}
           </ol>
         </section>
       )}

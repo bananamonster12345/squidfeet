@@ -2,7 +2,7 @@
 
 A self-hosted workflow automation platform whose every step can be inspected. The first application will be career automation for Singapore.
 
-**Status:** you can draw workflows that start by themselves, on a schedule or from a webhook, call other services over HTTP, retry, and ask you before they continue. You see what each step did. Claude and other AI apps can build and run workflows through the [MCP server](docs/mcp.md). **Encrypted credentials and ready-made connectors are not there yet.** See [progress](docs/progress.md).
+**Status:** you can draw workflows that start by themselves, on a schedule or from a webhook, call other services over HTTP with encrypted credentials, retry, and ask you before they continue. You see what each step did. Claude and other AI apps can build and run workflows through the [MCP server](docs/mcp.md). **Ready-made connectors and OAuth logins are not there yet.** See [progress](docs/progress.md).
 
 ```sh
 docker compose up -d --build --wait
