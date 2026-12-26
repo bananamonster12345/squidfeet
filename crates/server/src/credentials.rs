@@ -227,6 +227,10 @@ pub async fn check_allowed(db: &mut PgConnection, workflow: Uuid, definition: &D
                 "The step “{}” uses the credential “{name}”, but nobody has allowed this workflow to use it. The owner can do that in the settings of the step.",
                 node.name
             ),
+            None if id.parse::<Uuid>().is_err() => format!(
+                "The step “{}” needs the credential “{id}”. Store it under Credentials, then choose it in the step.",
+                node.name
+            ),
             None => format!("The credential of the step “{}” does not exist.", node.name),
         };
         return Err(AppError::new(

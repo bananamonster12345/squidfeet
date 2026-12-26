@@ -14,6 +14,8 @@ The goal is a platform that runs automations by itself and speaks MCP. The steps
 4. MCP client step: workflows use the tools of other MCP servers.
 5. Loops, replay, import and export.
 
+All five are built and in review.
+
 Then the remaining parts of Phases 3 and 4, and the career application.
 
 ## Changes to the original order

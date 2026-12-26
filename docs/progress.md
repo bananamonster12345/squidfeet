@@ -9,7 +9,8 @@
 | MCP server: AI apps list, build, run and inspect workflows | Built, in review | Tests below |
 | Encrypted credentials for HTTP steps | Built, in review | Tests below |
 | MCP client: a step uses tools of other MCP servers | Built, in review | Tests below |
-| Rest of phase 2, and 3 to 8 | Not started | [New order](development-roadmap.md) |
+| Loops, replay, import and export | Built, in review | Tests below |
+| Rest of phases 3 and 4, and 5 to 8 | Not started | [New order](development-roadmap.md) |
 
 ## Phase 1 acceptance
 
@@ -78,8 +79,21 @@ Measured on 2026-12-24 in the Docker installation on a small cloud machine: 5 ki
 | A login goes only where it may, and is hidden | `a_login_goes_only_where_it_may_and_is_hidden` |
 | The editor connects, shows the tools and builds their form | Browser test |
 
+## Loops, replay, import and export acceptance
+
+| Criterion | Proof |
+|---|---|
+| A crash at any point of a loop changes nothing | `a_crash_at_any_point_of_a_loop_changes_nothing` stops the worker at each of the 78 points of a run with a loop in a loop and approvals |
+| Items neither get lost nor run twice with many workers | `many_workers_share_a_nested_loop` |
+| Every step belongs to one level of loops | Random trees in `crates/engine/tests/rules.rs` |
+| Stopping a run stops everything below it | `stopping_a_run_stops_everything_below_it` |
+| Stopping or deleting never blocks the workers | `stopping_and_deleting_never_block_the_workers`, which found two deadlocks while this was built |
+| A corrected step runs again with the old results, and approvals are asked again | `a_corrected_step_runs_again_with_the_old_results` |
+| A file contains no secret, and importing gives no permission | `a_workflow_file_names_credentials_without_secrets` |
+| A person builds a loop, corrects a failed item, repeats the run, and copies the workflow | Browser test |
+
 ## Next
-Loops, replay, import and export. See the [order](development-roadmap.md).
+The remaining parts of phases 3 and 4, and the career application. See the [order](development-roadmap.md).
 
 ## Open question
 - Request written permission from MyCareersFuture?

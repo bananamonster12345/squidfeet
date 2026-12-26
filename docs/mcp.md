@@ -22,7 +22,7 @@ The app must run on the same computer as Squidfeet, or reach it at your [`PUBLIC
 | Level | Tools |
 |---|---|
 | Look | `workflow_guide`, `list_workflows`, `get_workflow`, `check_workflow`, `list_credentials`, `list_runs`, `get_run`, `get_step` |
-| Look and run | Also `run_workflow`, `stop_run` |
+| Look and run | Also `run_workflow`, `replay_run`, `stop_run` |
 | Look, run and build | Also `list_server_tools`, `create_workflow`, `update_workflow`, `turn_on_workflow`, `turn_off_workflow` |
 
 No key can approve a step, decide about an unclear request, delete a workflow, create a key, store a credential or allow a workflow to use one. Those need you, signed in to the web page.
@@ -41,7 +41,7 @@ No key can approve a step, decide about an unclear request, delete a workflow, c
 |---|---|
 | Requests with one key | 240 in a minute |
 | Size of a request | 1 MB |
-| Waiting time of `run_workflow` | 50 seconds. The run continues, and `get_run` gives its result later |
+| Waiting time of `run_workflow` and `replay_run` | 50 seconds. The run continues, and `get_run` gives its result later |
 | Output of a step in `get_run` | Cut after 1,500 characters. `get_step` gives up to 60,000 |
 
 ## Protocol

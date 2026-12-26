@@ -7,9 +7,10 @@ import { Canvas, fromFlowEdge, Icon, toFlowEdge, toFlowNode, type CanvasNode } f
 import { formatDate } from '../format.ts';
 import { Button, Failed, Field, fieldError, formError, Loading, Notice, TextArea } from '../ui.tsx';
 import { CredentialInput } from '../CredentialInput.tsx';
+import { LoopInput } from '../LoopInput.tsx';
 import { McpInput } from '../McpInput.tsx';
 import { ScheduleInput } from '../ScheduleInput.tsx';
-import { ADDABLE, ancestors, DEFAULT_POLICY, emptyKind, freeId, isTrigger, outputsOf, sends, TRIGGERS, TYPES, type Definition, type Edge, type HttpConfig, type Kind, type Policy, type StepType, type Workflow } from '../workflow.ts';
+import { ADDABLE, ancestors, DEFAULT_POLICY, descendants, emptyKind, freeId, isTrigger, outputsOf, sends, TRIGGERS, TYPES, type Definition, type Edge, type HttpConfig, type Kind, type Policy, type StepType, type Workflow } from '../workflow.ts';
 
 const select = 'min-h-10 rounded-md border border-field bg-ground px-3';
 
@@ -81,6 +82,7 @@ function Config({ workflow, kind, onChange, onValid }: { workflow: string; kind:
     case 'condition': return <TextArea label="Test" rows={3} spellCheck={false} className="font-mono text-sm" placeholder="input.salary >= 5000" hint="An expression that is true or false, without {{ }}." value={kind.config.test} onChange={(e) => onChange({ type: 'condition', config: { test: e.target.value } })} />;
     case 'delay': return <DelayInput seconds={kind.config.seconds} onChange={(seconds) => onChange({ type: 'delay', config: { seconds } })} />;
     case 'approval': return <TextArea label="Question" rows={4} placeholder="Send the application to {{ input.company }}?" hint="Shown to the person who decides, together with the incoming data." value={kind.config.message} onChange={(e) => onChange({ type: 'approval', config: { message: e.target.value } })} />;
+    case 'loop': return <LoopInput config={kind.config} onChange={(config) => onChange({ type: 'loop', config })} />;
     case 'join': return null;
   }
 }
@@ -152,7 +154,8 @@ function Connections({ node, nodes, edges, onChange }: { node: CanvasNode; nodes
       <h3 className="font-medium">Next steps</h3>
       {outputsOf(node.data.kind.type, node.data.policy).map((output) => {
         const targets = edges.filter((e) => e.from === node.id && e.output === output).map((e) => e.to);
-        const label = output === 'main' ? 'Continue with' : output === 'error' ? 'If it fails, continue with' : `If ${output}, continue with`;
+        const isLoop = node.data.kind.type === 'loop';
+        const label = output === 'each' ? 'For each item, continue with' : isLoop && output === 'main' ? 'After all items, continue with' : output === 'main' ? 'Continue with' : output === 'error' ? 'If it fails, continue with' : `If ${output}, continue with`;
         const free = nodes.filter((n) => n.id !== node.id && !isTrigger(n.data.kind.type) && !targets.includes(n.id) && !before.includes(n.id));
         return (
           <div key={output} className="grid gap-1.5">
@@ -177,14 +180,15 @@ function Connections({ node, nodes, edges, onChange }: { node: CanvasNode; nodes
   );
 }
 
-function Names({ node, edges }: { node: CanvasNode; edges: Edge[] }) {
+function Names({ node, nodes, edges }: { node: CanvasNode; nodes: CanvasNode[]; edges: Edge[] }) {
   if (isTrigger(node.data.kind.type) || node.data.kind.type === 'join' || node.data.kind.type === 'delay') return null;
-  const names = ['input', 'trigger', ...ancestors(node.id, edges).map((id) => `steps.${id}`)];
+  const inLoop = nodes.some((n) => n.data.kind.type === 'loop' && descendants(n.id, edges, 'each').has(node.id));
+  const names = ['input', 'trigger', ...(inLoop ? ['loop.item', 'loop.index', 'loop.count'] : []), ...ancestors(node.id, edges).map((id) => `steps.${id}`)];
   return (
     <section>
       <h3 className="mb-1.5 font-medium">Names for expressions</h3>
       <ul className="flex flex-wrap gap-1.5 font-mono text-[13px]">{names.map((n) => <li key={n} className="rounded-sm bg-raised px-1.5 py-0.5">{n}</li>)}</ul>
-      <p className="mt-1.5 text-sm text-dim">“input” is what the previous step passed on. “steps” only has steps that ran.</p>
+      <p className="mt-1.5 text-sm text-dim">“input” is what the previous step passed on. “steps” only has steps that ran.{inLoop && ' “loop.index” starts at 0.'}</p>
     </section>
   );
 }
@@ -266,6 +270,17 @@ function Loaded({ workflow, reload }: { workflow: Workflow; reload: () => void }
   });
   const turnOff = useMutation({ mutationFn: () => api('DELETE', `/workflows/${workflow.id}/active`).then(refreshActive) });
   const newHook = useMutation({ mutationFn: () => api<{ hookUrl: string }>('POST', `/workflows/${workflow.id}/hook`), onSuccess: (a) => setHookUrl(a.hookUrl) });
+
+  const download = useMutation({
+    mutationFn: () => api<object>('GET', `/workflows/${workflow.id}/export`),
+    onSuccess: (file) => {
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([JSON.stringify(file, null, 2)], { type: 'application/json' }));
+      link.download = `${name.trim().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'workflow'}.squidfeet.json`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
+    },
+  });
 
   const selected = nodes.find((n) => n.selected);
   const choose = (id: string | null) => {
@@ -369,7 +384,7 @@ function Loaded({ workflow, reload }: { workflow: Workflow; reload: () => void }
               <Config key={selected.data.kind.type} workflow={workflow.id} kind={selected.data.kind} onValid={setValid} onChange={(kind) => edit(selected.id, { kind })} />
               {!isTrigger(selected.data.kind.type) && <PolicyInput type={selected.data.kind.type} policy={selected.data.policy ?? DEFAULT_POLICY} onChange={(policy) => changePolicy(selected.id, policy)} />}
               {selected.data.kind.type === 'webhook' && (active || workflow.hasHook) && <div><Button kind="quiet" disabled={busy} onClick={() => { if (window.confirm('Create a new address? The old one stops working at once.')) newHook.mutate(); }}>New webhook address</Button></div>}
-              <Names node={selected} edges={edges} />
+              <Names node={selected} nodes={nodes} edges={edges} />
               <Connections node={selected} nodes={nodes} edges={edges} onChange={(next) => setFlowEdges(next.map(toFlowEdge))} />
               {!isTrigger(selected.data.kind.type) && <div><Button kind="danger" onClick={() => removeNode(selected.id)}>Remove step</Button></div>}
             </div>
@@ -390,6 +405,11 @@ function Loaded({ workflow, reload }: { workflow: Workflow; reload: () => void }
               )}
               {dirty && <p className="text-dim">Your latest changes are checked when you save.</p>}
               <p className="text-dim">Select a step to change it. A new step is placed after the selected one. Drag from a dot on the right of a step to a dot on the left of another to connect them.</p>
+              <div className="grid justify-items-start gap-2 border-t border-line pt-4">
+                <Button kind="quiet" disabled={dirty || download.isPending} onClick={() => download.mutate()}>Export to a file</Button>
+                <p className="text-sm text-dim">{dirty ? 'Save first. The file holds the saved workflow.' : 'The file holds all steps with what is typed into them. Credentials appear by name, without their secrets.'}</p>
+                {download.error && <Notice>{download.error.message}</Notice>}
+              </div>
             </>
           )}
         </aside>

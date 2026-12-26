@@ -36,12 +36,14 @@ A workflow is a graph of steps without circles. It has exactly one start step. D
 | `mcp` | `{"url": "https://…/mcp", "tool": "…", "arguments": {…}, "repeatable": false, "credential": "ID, optional"}`: calls one tool of another MCP server. Get names and arguments from `list_server_tools` | `{"data", "content"}`. `data` is the answer as JSON, or as text. `content` is the unchanged answer | `main` |
 | `set` | `{"fields": [{"name": "…", "value": any JSON}]}` | An object with these fields | `main` |
 | `condition` | `{"test": "input.salary >= 5000"}`, an expression without braces | Its input | `true`, `false` |
+| `loop` | `{"items": "{{ input.jobs }}", "parallel": 1}`: runs the steps after `each` once for every item of the list. At most 1000 items, and at most 20 in `parallel` | On `main`, after all items: `{"count", "results"}`, with what the last step in the loop gave for each item | `each`, `main` |
 | `join` | `{}` | An object with the result of each branch that arrived, by step ID | `main` |
 | `delay` | `{"seconds": 60}`, up to 30 days | Its input | `main` |
 | `approval` | `{"message": "…"}`: the run stops until a person approves or rejects the message and the input | Its input | `approved`, `rejected` |
 
 - Only a `join` can have several incoming connections. Any output can lead to several steps, which then run at the same time.
 - Any step except the start can have `"policy": {"onError": "continue"}`. It then also has the output `error`, which gives `{"error", "input", "response"}`. Without it, a failure ends the run.
+- The steps after `each` belong to the loop. Connect nothing from outside into them, and continue after the loop from its output `main`. A failing item fails the loop, unless the step that failed has `onError` “continue”. Each item is a run of its own, and `get_run` lists those that need a look.
 - `attempts` above 1 is only for `http` and `mcp`.
 - `repeatable: true` states that sending a POST or PATCH, or calling a tool, twice does no harm. Otherwise, if its answer is lost, the run stops until a person decides. GET, PUT and DELETE are always repeatable.
 - Steps cannot reach private networks, unless the owner allowed the host.
@@ -53,6 +55,7 @@ A workflow is a graph of steps without circles. It has exactly one start step. D
 Text in `set` values, `http` fields, `mcp` arguments and approval messages can contain MiniJinja expressions (like Jinja2): `{{ input.name }}`.
 
 - `input` is what the previous step gave, `trigger` what the start step gave, and `steps.fetch` what the step `fetch` gave.
+- In a loop, `loop.item` is the item, `loop.index` its place from 0, `loop.count` the number of items, and `loop.outer` the loop around it.
 - `{{ input.count + 1 }}` alone keeps its type. With other text around it, the result is text.
 - In a JSON body, write `{"name": {{ input.name | tojson }}}`. In an address, write `{{ input.query | urlencode }}`.
 - A missing name is an error. For an optional value, write `{{ input.note | default("none") }}`.
@@ -62,6 +65,7 @@ Text in `set` values, `http` fields, `mcp` arguments and approval messages can c
 1. Call `check_workflow` until there are no problems.
 2. `create_workflow`, or `get_workflow` and then `update_workflow` with its `revision`.
 3. `run_workflow`, then look at each step with `get_run` and `get_step`.
+   After a correction, `replay_run` with `from` and `current: true` runs only the corrected step and what follows, with the old results before it.
 4. If it should start by itself, call `turn_on_workflow`. Later edits take effect only after you call it again.
 
 Use an `approval` step before anything that a person would want to check, such as sending a message to somebody.
