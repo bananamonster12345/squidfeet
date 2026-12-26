@@ -4,103 +4,14 @@ mod common;
 
 use std::{
     collections::BTreeMap,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
 use axum::http::StatusCode;
-use common::Client;
+use common::{Api, definition, http, step};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use squidfeet::worker::{Stop, Worker};
-
-struct Api {
-    client: Client,
-    cookie: String,
-}
-
-impl Api {
-    async fn new(db: PgPool) -> Self {
-        let client = Client::with_owner(db).await;
-        let cookie = client.signed_in().await;
-        Self { client, cookie }
-    }
-
-    async fn call(&self, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
-        let answer = self.client.call(method, path, &self.cookie, body).await;
-        (answer.status, answer.json)
-    }
-
-    async fn ok(&self, method: &str, path: &str, body: Value) -> Value {
-        let (status, json) = self.call(method, path, body).await;
-        assert!(status.is_success(), "{method} {path}: {status} {json}");
-        json
-    }
-
-    /// Creates a workflow from `[id, type, config]` and `[from, output, to]` lists.
-    async fn workflow(&self, nodes: Value, edges: Value) -> String {
-        let id = self.ok("POST", "/api/workflows", json!({ "name": "Test" })).await["id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        let body = json!({ "name": "Test", "revision": 1, "definition": definition(&nodes, &edges) });
-        let saved = self.ok("PUT", &format!("/api/workflows/{id}"), body).await;
-        assert_eq!(saved["problems"], json!([]));
-        id
-    }
-
-    async fn start(&self, workflow: &str) -> String {
-        let run = self
-            .ok("POST", &format!("/api/workflows/{workflow}/runs"), Value::Null)
-            .await;
-        run["id"].as_str().unwrap().to_owned()
-    }
-
-    async fn run(&self, id: &str) -> Value {
-        self.ok("GET", &format!("/api/runs/{id}"), Value::Null).await
-    }
-
-    async fn decide(&self, run: &str, node: &str, approve: bool, hash: &Value) -> (StatusCode, Value) {
-        let body = json!({ "approve": approve, "contentHash": hash });
-        self.call("POST", &format!("/api/runs/{run}/steps/{node}/decision"), body)
-            .await
-    }
-
-    fn worker(&self) -> Worker {
-        Worker::new(self.client.db.clone(), Arc::default())
-    }
-
-    /// Works until nothing is due.
-    async fn drain(&self) {
-        let worker = self.worker();
-        while worker.run_one().await.unwrap() {}
-    }
-}
-
-fn definition(nodes: &Value, edges: &Value) -> Value {
-    let nodes: Vec<Value> = nodes
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|n| json!({ "id": n[0], "name": n[0], "type": n[1], "config": n[2], "position": { "x": 0.0, "y": 0.0 } }))
-        .collect();
-    let edges: Vec<Value> = edges
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| json!({ "from": e[0], "output": e[1], "to": e[2] }))
-        .collect();
-    json!({ "schemaVersion": 1, "nodes": nodes, "edges": edges })
-}
-
-fn step<'a>(run: &'a Value, node: &str) -> &'a Value {
-    run["steps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["nodeId"] == node)
-        .unwrap_or(&Value::Null)
-}
 
 fn statuses(run: &Value) -> BTreeMap<String, String> {
     let text = |v: &Value| v.as_str().unwrap().to_owned();
@@ -243,7 +154,7 @@ async fn a_crash_at_any_point_changes_nothing(db: PgPool) {
     // The first round is undisturbed.
     for checkpoint in std::iter::once(i64::MAX).chain(0..) {
         let id = api.start(&workflow).await;
-        let doomed = Worker::doomed(api.client.db.clone(), checkpoint);
+        let doomed = Worker::doomed(api.client.db.clone(), http(), checkpoint);
         let mut killed = false;
         for round in 0..100 {
             assert!(round < 99, "the run did not end");
@@ -254,6 +165,7 @@ async fn a_crash_at_any_point_changes_nothing(db: PgPool) {
                     Ok(worked) => worked,
                     Err(Stop::Killed) => {
                         killed = true;
+                        api.wait_for_rollback().await;
                         true
                     }
                     Err(Stop::Database(err)) => panic!("{err}"),
@@ -340,7 +252,7 @@ async fn a_step_that_always_crashes_is_given_up(db: PgPool) {
     let id = api.start(&workflow).await;
     for _ in 0..5 {
         assert!(matches!(
-            Worker::doomed(api.client.db.clone(), 0).run_one().await,
+            Worker::doomed(api.client.db.clone(), http(), 0).run_one().await,
             Err(Stop::Killed)
         ));
     }
@@ -363,7 +275,8 @@ async fn branches_overlap_in_time(db: PgPool) {
         )
         .await;
     let begin = Instant::now();
-    let workers: Vec<_> = (0..2).map(|_| tokio::spawn(api.worker().run_forever())).collect();
+    let mut workers = vec![tokio::spawn(api.worker().keep_forever())];
+    workers.extend((0..2).map(|_| tokio::spawn(api.worker().run_forever())));
     let id = api.start(&workflow).await;
     while api.run(&id).await["run"]["status"] != "succeeded" {
         assert!(begin.elapsed() < Duration::from_secs(10));

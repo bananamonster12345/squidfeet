@@ -1,7 +1,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { api } from '../api.ts';
-import { formatAgo } from '../format.ts';
+import { formatAgo, formatDate } from '../format.ts';
 import { Button, Failed, Field, fieldError, formError, Loading, Panel, StatusMark } from '../ui.tsx';
 import type { WorkflowSummary } from '../workflow.ts';
 
@@ -33,9 +33,9 @@ export function Workflows() {
         ) : (
           <ul className="divide-y divide-line">
             {list.data.map((w) => (
-              <li key={w.id} className="grid items-baseline gap-x-6 gap-y-1 px-5 py-3 sm:grid-cols-[1fr_11rem_13rem]">
+              <li key={w.id} className="grid items-baseline gap-x-6 gap-y-1 px-5 py-3 sm:grid-cols-[1fr_16rem_11rem]">
                 <Link to="/workflows/$id" params={{ id: w.id }} className="min-w-0 font-medium break-words text-accent hover:underline">{w.name}</Link>
-                <span className="text-dim">Changed {formatAgo(w.updatedAt)}</span>
+                {w.active ? <span><span className="text-ok">On</span>{w.nextRunAt && <span className="text-dim">, next {formatDate(w.nextRunAt)}</span>}</span> : <span className="text-dim">Changed {formatAgo(w.updatedAt)}</span>}
                 {w.lastRunStatus ? <span><StatusMark status={w.lastRunStatus} /> <span className="text-dim">{formatAgo(w.lastRunAt!)}</span></span> : <span className="text-dim">Never run</span>}
               </li>
             ))}

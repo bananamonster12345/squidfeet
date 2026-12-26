@@ -3,22 +3,51 @@
 The rules are in `crates/engine`, which has no database and no network. `crates/server/src/worker.rs` stores the results and claims the work.
 
 ## A run
-1. **Run** freezes the saved draft as a version, unless the last version is the same. Later edits do not change the run.
-2. The start step is queued. Four workers in the server take queued steps, oldest first.
+1. A run always uses a frozen version of the workflow. **Run** freezes the saved draft, unless the last version is the same. Later edits do not change the run.
+2. The start step is queued. Sixteen workers in the server take queued steps, oldest first.
 3. When a step ends, one database transaction saves its result, decides which steps follow, and queues them.
 4. The run is **done** when no step is open. It **fails** when a step fails. Steps that are still open are then cancelled.
 
 Independent branches run at the same time.
+
+You can stop a run at any time. Open steps are then cancelled. A request that is already on its way cannot be called back, but its answer is ignored.
+
+## Starting without you
+A workflow with a Schedule or Webhook start step has a switch. **Turn on** freezes the saved draft and makes it the active version. Later edits have no effect until you press **Update active version**.
+
+- **Schedule:** the run and the next due time are saved in one transaction, so a crash can neither lose a run nor start it twice. If the server was off, it makes up for missed times with one run. Times follow the time zone you choose, including clock changes: a time that is skipped runs right after the change, and a time that occurs twice runs once.
+- **Webhook:** another service sends a POST request to a secret address. The address is shown once, and only its hash is stored. The server answers `202` as soon as the run is saved. If a service sends the same event twice, two runs start.
+- At most 100 runs of one workflow can be open. Beyond that, webhooks get `429` and scheduled runs are left out, with a warning in the server log.
+
+Finished runs are deleted after 90 days. `KEEP_RUNS_DAYS` changes that.
 
 ## Which step runs next
 A connection is *live* if its source step ended on that output, and *dead* if the source ended on another output or did not run. A step runs when all of its incoming connections are decided and at least one is live. If all are dead, the step is marked **not taken**, and its own connections become dead. A Join therefore never waits for a branch that was not taken.
 
 ## After a crash
 - A worker holds a step for at most 30 seconds, its *lease*. If the server stops, the step continues after the lease ends, so recovery can take up to 30 seconds.
-- A step with a saved result never runs again. A step that was cut off before its result was saved runs again from the beginning. The current step types only calculate, so this has no outside effect. Steps with outside effects follow [ADR 0003](decisions/0003-effect-classes.md) and arrive in Phase 3.
+- A step with a saved result never runs again. A step that was cut off before its result was saved runs again from the beginning. For steps that only calculate, this has no outside effect. HTTP steps follow the rules below.
 - Each claim has an attempt number, and only the latest attempt can save. A worker that was slow instead of dead cannot overwrite a newer result.
 - A step that is interrupted five times fails, because it probably causes the crashes.
 - Delays and approvals are rows in the database. Waiting uses no memory and survives a restart.
+
+## Requests that must not be sent twice
+No program can guarantee that a request takes effect exactly once, because the answer itself can be lost. Squidfeet therefore distinguishes two kinds ([ADR 0003](decisions/0003-effect-classes.md)).
+
+| Request | When the answer is lost |
+|---|---|
+| GET, HEAD, PUT, DELETE. HTTP defines that repeating them changes nothing | Sent again |
+| POST or PATCH marked “sending this twice does no harm” | Sent again, with the same `Idempotency-Key` header |
+| Any other POST or PATCH | The step becomes **unclear** and asks you: did it arrive, or shall it be sent again? |
+
+Attempts follow the same rule. Any request is repeated if it was never sent, or if the server turned it away with 429 or 503. After another server error, only the first two kinds are. Answers such as 404 are not repeated, because they would not change. The pause doubles each time, up to an hour, and a longer `Retry-After` of the service is respected.
+
+## Where HTTP steps can connect
+Only to public addresses. Your router, other devices, cloud metadata and the server itself are refused (SSRF). The check happens when connecting, after the name was looked up, so a name that changes its address in between does not get through. To allow a device, name it in `ALLOWED_PRIVATE_HOSTS`, for example `homeassistant.local,192.168.1.20`.
+
+Redirects are followed for GET and HEAD, on the same host only, so that your headers do not reach another one.
+
+**Do not put keys into HTTP steps yet.** They would be stored without encryption and shown in run data. Encrypted credentials come next.
 
 ## Limits
 | What | Limit |
@@ -27,18 +56,26 @@ A connection is *live* if its source step ended on that output, and *dead* if th
 | Data of one step | 1 MB |
 | Work for one expression | 200,000 units, about a millisecond |
 | Delay | 1 second to 30 days |
+| Attempts of an HTTP step | 1 to 10 |
+| Time limit of a request | 1 second to 5 minutes |
+| Shortest schedule | Every minute |
 | Circles | Refused |
 
 # Steps
 
 | Step | Does | Continues on |
 |---|---|---|
-| Start | Begins the run with the JSON you enter | the next step |
+| Start by hand | Begins the run with the JSON you enter | the next step |
+| Schedule | Gives `scheduledAt`, the time that was due | the next step |
+| Webhook | Gives `body`, `query` and `headers` of the request, without logins and cookies | the next step |
+| HTTP request | Gives `status`, `headers` and `body` of the answer. JSON is ready to use | the next step |
 | Set data | Builds an object from the listed fields | the next step |
 | Condition | Passes its input on unchanged | `true` or `false` |
 | Join | Waits for all live branches. Gives an object with one entry for each of them, named by step ID | the next step |
 | Delay | Passes its input on after the time you set | the next step |
 | Approval | Shows a message and its input, then waits for you | `approved` or `rejected` |
+
+Every step except the start can have an extra `error` output. If the step fails, the run continues there with `error`, `input` and `response`, instead of ending.
 
 Only a Join can have several incoming connections.
 
@@ -53,6 +90,7 @@ Expressions use the [MiniJinja](https://docs.rs/minijinja/latest/minijinja/synta
 
 - `{{ input.salary * 12 }}` alone in a field gives a number. `Pays {{ input.salary }}` gives text.
 - `{{ input.jobs | selectattr("city", "eq", "SG") | list }}` filters a list.
+- `{"name": {{ input.name | tojson }}}` puts text safely into JSON. `{{ input.query | urlencode }}` does the same for an address.
 - A Condition takes the expression without brackets: `input.salary >= 5000 and "Rust" in input.skills`.
 - A missing name is an error, never an empty value. For an optional value, write `input.note | default("none")`.
 

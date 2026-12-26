@@ -9,6 +9,10 @@ pub struct Config {
     pub port: u16,
     pub web_dir: Option<PathBuf>,
     pub public: PublicAddress,
+    /// Hosts in a private network that HTTP steps may reach.
+    pub allowed_private_hosts: String,
+    /// Finished runs are deleted after this time.
+    pub keep_runs_days: u32,
 }
 
 /// The address typed into the browser. It decides which Host and Origin values are accepted.
@@ -40,6 +44,10 @@ impl Config {
                 .context("HOST is not an IP address")?,
             port: port()?,
             web_dir: var("WEB_DIR").map(PathBuf::from),
+            allowed_private_hosts: var("ALLOWED_PRIVATE_HOSTS").unwrap_or_default(),
+            keep_runs_days: var("KEEP_RUNS_DAYS")
+                .map_or(Ok(90), |d| d.parse())
+                .context("KEEP_RUNS_DAYS is not a number of days")?,
             public: PublicAddress::parse(var("PUBLIC_URL").as_deref().unwrap_or("http://localhost:8600"))?,
         })
     }

@@ -6,8 +6,9 @@ use squidfeet::{
     app::{App, router},
     auth,
     config::{self, Config},
+    http::Http,
     sessions, system,
-    worker::Worker,
+    worker::{self, Worker},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -18,7 +19,7 @@ use tokio::{
 use tracing_subscriber::EnvFilter;
 
 /// How many steps can run at the same time. The database pool must stay larger.
-const WORKERS: usize = 4;
+const WORKERS: usize = 16;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -32,7 +33,7 @@ async fn main() -> anyhow::Result<()> {
 
 async fn connect() -> anyhow::Result<PgPool> {
     PgPoolOptions::new()
-        .max_connections(10)
+        .max_connections(24)
         .acquire_timeout(Duration::from_secs(5))
         .connect_with(config::database_options()?)
         .await
@@ -66,12 +67,18 @@ async fn serve() -> anyhow::Result<()> {
             if let Err(err) = sessions::delete_expired(&cleanup).await {
                 tracing::warn!(%err, "session cleanup failed");
             }
+            if let Err(err) = worker::delete_old_runs(&cleanup, config.keep_runs_days).await {
+                tracing::warn!(%err, "run cleanup failed");
+            }
         }
     });
 
     let wake = Arc::<Notify>::default();
+    let http = Http::new(&config.allowed_private_hosts)?;
+    let worker = Worker::new(db.clone(), wake.clone(), http);
+    tokio::spawn(worker.clone().keep_forever());
     for _ in 0..WORKERS {
-        tokio::spawn(Worker::new(db.clone(), wake.clone()).run_forever());
+        tokio::spawn(worker.clone().run_forever());
     }
 
     let setup_code = auth::create_setup_code();

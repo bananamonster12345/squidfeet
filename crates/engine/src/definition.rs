@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::expression;
+use crate::{cron, expression};
 
 pub const MAX_NODES: usize = 200;
 pub const MAX_DELAY_SECONDS: u64 = 30 * 24 * 3600;
@@ -47,6 +47,65 @@ pub struct Node {
     pub position: Position,
     #[serde(flatten)]
     pub kind: Kind,
+    #[serde(default, skip_serializing_if = "Policy::is_default")]
+    pub policy: Policy,
+}
+
+/// What happens when the step does not succeed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct Policy {
+    /// How often the step may fail before it counts as failed. 1 means that it is not repeated.
+    pub attempts: u32,
+    /// The pause before the first repetition. It doubles each time.
+    pub wait_seconds: u64,
+    pub timeout_seconds: u64,
+    pub on_error: OnError,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OnError {
+    /// The run fails.
+    Stop,
+    /// The run continues on the output `error`.
+    Continue,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            attempts: 1,
+            wait_seconds: 10,
+            timeout_seconds: 30,
+            on_error: OnError::Stop,
+        }
+    }
+}
+
+impl Policy {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The pause after the given number of failures.
+    pub fn pause(&self, failures: u32) -> u64 {
+        self.wait_seconds
+            .saturating_mul(1 << failures.saturating_sub(1).min(20))
+            .min(3600)
+    }
+
+    fn problem(&self) -> Option<&'static str> {
+        if !(1..=10).contains(&self.attempts) {
+            Some("The number of attempts must be between 1 and 10.")
+        } else if !(1..=3600).contains(&self.wait_seconds) {
+            Some("The pause must be between 1 second and 1 hour.")
+        } else if !(1..=300).contains(&self.timeout_seconds) {
+            Some("The time limit must be between 1 second and 5 minutes.")
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -61,6 +120,16 @@ pub enum Kind {
     /// The start of a run. Its output is the configured input.
     Manual {
         input: Value,
+    },
+    /// Starts a run at the times of a cron pattern. Its output is the time that was due.
+    Schedule {
+        cron: String,
+        timezone: String,
+    },
+    /// Starts a run for each request to a secret address. Its output is the request.
+    Webhook {
+        /// Used when a person starts the run.
+        sample: Value,
     },
     /// Builds an object from the fields.
     Set {
@@ -79,6 +148,52 @@ pub enum Kind {
     Approval {
         message: String,
     },
+    /// Sends one request to another service.
+    Http {
+        method: Method,
+        url: String,
+        headers: Vec<Header>,
+        /// Text, usually JSON. Empty means that there is no body.
+        body: String,
+        /// The person states that sending the request twice does no harm.
+        repeatable: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum Method {
+    Get,
+    Head,
+    Post,
+    Put,
+    Patch,
+    Delete,
+}
+
+impl Method {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Head => "HEAD",
+            Self::Post => "POST",
+            Self::Put => "PUT",
+            Self::Patch => "PATCH",
+            Self::Delete => "DELETE",
+        }
+    }
+
+    /// HTTP defines that repeating these has the same effect as sending them once (RFC 9110, section 9.2.2).
+    pub fn is_idempotent(self) -> bool {
+        !matches!(self, Self::Post | Self::Patch)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Header {
+    pub name: String,
+    pub value: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -109,17 +224,38 @@ impl Kind {
         match self {
             Self::Condition { .. } => &["true", "false"],
             Self::Approval { .. } => &["approved", "rejected"],
-            Self::Manual { .. } | Self::Set { .. } | Self::Join {} | Self::Delay { .. } => &["main"],
+            _ => &["main"],
         }
     }
 
     pub fn is_trigger(&self) -> bool {
-        matches!(self, Self::Manual { .. })
+        matches!(
+            self,
+            Self::Manual { .. } | Self::Schedule { .. } | Self::Webhook { .. }
+        )
     }
 
     fn problem(&self) -> Option<String> {
         match self {
-            Self::Manual { .. } | Self::Join {} => None,
+            Self::Manual { .. } | Self::Webhook { .. } | Self::Join {} => None,
+            Self::Schedule { cron, timezone } => cron::check(cron, timezone).err(),
+            Self::Http {
+                url, headers, body, ..
+            } => {
+                if url.trim().is_empty() {
+                    return Some("Enter an address.".into());
+                }
+                if headers.iter().any(|h| h.name.trim().is_empty()) {
+                    return Some("A header has no name.".into());
+                }
+                let parts = [("address", url), ("body", body)].into_iter();
+                parts
+                    .chain(headers.iter().map(|h| (h.name.as_str(), &h.value)))
+                    .find_map(|(what, text)| {
+                        let error = expression::check(&Value::from(text.as_str())).err()?;
+                        Some(format!("The {what} is not valid: {error}"))
+                    })
+            }
             Self::Set { fields } => {
                 let mut names = HashSet::new();
                 fields.iter().find_map(|f| {
@@ -149,6 +285,12 @@ impl Kind {
                 .err()
                 .map(|e| format!("The message is not valid: {e}")),
         }
+    }
+}
+
+impl Node {
+    pub fn has_output(&self, name: &str) -> bool {
+        self.kind.outputs().contains(&name) || (name == "error" && self.policy.on_error == OnError::Continue)
     }
 }
 
@@ -217,7 +359,7 @@ impl Definition {
                 );
                 continue;
             };
-            if !from.kind.outputs().contains(&edge.output.as_str()) {
+            if !from.has_output(&edge.output) {
                 add(
                     Some(&edge.from),
                     format!("The step has no output named “{}”.", edge.output),
@@ -233,6 +375,18 @@ impl Definition {
             let id = Some(node.id.as_str());
             if let Some(problem) = node.kind.problem() {
                 add(id, problem);
+            }
+            if let Some(problem) = node.policy.problem() {
+                add(id, problem.into());
+            }
+            if node.policy.attempts > 1 && !matches!(node.kind, Kind::Http { .. }) {
+                add(
+                    id,
+                    "This step gives the same result each time, so repeating it cannot help.".into(),
+                );
+            }
+            if node.policy.on_error == OnError::Continue && node.kind.is_trigger() {
+                add(id, "A start step cannot fail, so it has no error path.".into());
             }
             let incoming = self.incoming(&node.id).count();
             if node.kind.is_trigger() {

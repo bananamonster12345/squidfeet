@@ -196,6 +196,7 @@ fn graphs() -> impl Strategy<Value = (Definition, Vec<bool>, Vec<usize>)> {
                         (_, true) => Kind::Condition { test: "true".into() },
                         (_, false) => Kind::Join {},
                     },
+                    policy: Default::default(),
                 })
                 .collect::<Vec<_>>();
             let mut edges = Vec::<Edge>::new();

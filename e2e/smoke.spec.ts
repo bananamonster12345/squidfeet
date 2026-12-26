@@ -141,6 +141,93 @@ test.describe('new install', () => {
     await shot(page, 'phone-editor');
   });
 
+  test('a webhook and a schedule start runs, and an HTTP step reaches only what it may', async ({ page, request }) => {
+    await signIn(page, PASSWORD);
+    await page.getByRole('link', { name: 'Workflows', exact: true }).click();
+    await page.getByLabel('Name').fill('Automatic');
+    await page.getByRole('button', { name: 'Create workflow' }).click();
+    const canvas = page.getByRole('region', { name: 'Canvas' });
+    const node = (id: string) => canvas.locator(`[data-id="${id}"]`);
+    const panel = page.getByRole('complementary', { name: 'Step settings' });
+    const add = (name: string) => page.getByRole('group', { name: 'Add a step' }).getByRole('button', { name }).click();
+
+    await node('start').click();
+    await panel.getByLabel('Runs start').selectOption('webhook');
+    await add('HTTP request');
+    await panel.getByLabel('Address').fill('{{ trigger.body.base }}/api/health/ready');
+    await panel.getByLabel('After a failure').selectOption('continue');
+    await expect(node('http_1')).toContainText('error');
+    await add('Set data');
+    await panel.getByLabel('Name of field 1').fill('status');
+    await panel.getByLabel('Value of field 1').fill('{{ input.status }}');
+    await node('http_1').click();
+    await add('Set data');
+    await panel.getByLabel('Name of field 1').fill('problem');
+    await panel.getByLabel('Value of field 1').fill('{{ input.error }}');
+    await page.getByRole('button', { name: 'Turn on' }).click();
+    const address = await page.getByRole('status').locator('code').innerText();
+    await expect(page.getByText('On, version 1')).toBeVisible();
+    await shot(page, 'webhook');
+
+    const details = page.getByRole('complementary', { name: 'Step details' });
+    for (const [base, step, expected] of [
+      [process.env.E2E_ALLOWED!, 'set_1', '200'],
+      [process.env.E2E_BLOCKED!, 'set_2', 'private network'],
+    ] as const) {
+      const answer = await request.post(address, { data: { base } });
+      expect(answer.status()).toBe(202);
+      await page.goto(`/runs/${(await answer.json()).run}`);
+      await expect(page.locator('main header')).toContainText('started by webhook');
+      await expect(page.locator('main header').getByText('Done')).toBeVisible();
+      await node(step).click();
+      await expect(details.getByLabel('Output')).toContainText(expected);
+    }
+    await node('http_1').click();
+    await expect(details.getByRole('alert')).toContainText('ALLOWED_PRIVATE_HOSTS');
+    await shot(page, 'run-error-path');
+
+    await page.getByRole('link', { name: 'Edit workflow' }).click();
+    await node('start').click();
+    await panel.getByLabel('Runs start').selectOption('schedule');
+    await panel.getByLabel('How often').selectOption('weekdays');
+    await panel.getByLabel('Time', { exact: true }).fill('08:30');
+    await panel.getByLabel('Time zone').fill('Asia/Singapore');
+    await node('http_1').click();
+    await panel.getByLabel('Address').fill(`${process.env.E2E_ALLOWED}/api/health/ready`);
+    await page.getByRole('button', { name: 'Update active version' }).click();
+    await expect(page.getByText(/On, version 2, next run/)).toBeVisible();
+    await node('start').click();
+    await expect(panel.getByLabel('How often')).toHaveValue('weekdays');
+    await shot(page, 'schedule');
+    expect((await request.post(address, { data: {} })).status()).toBe(404);
+
+    // The real clock: a schedule for every minute starts within a minute.
+    test.setTimeout(120_000);
+    await panel.getByLabel('How often').selectOption('minutes');
+    await panel.getByLabel('Minutes').selectOption('1');
+    await page.getByRole('button', { name: 'Update active version' }).click();
+    await expect(page.getByText(/On, version 3, next run/)).toBeVisible();
+    await page.getByRole('link', { name: 'Runs', exact: true }).click();
+    await expect(page.getByRole('listitem').filter({ hasText: 'started by schedule' }).first()).toContainText('Done', { timeout: 70_000 });
+    await page.getByRole('link', { name: 'Workflows', exact: true }).click();
+    await page.getByRole('link', { name: 'Automatic' }).click();
+    await page.getByRole('button', { name: 'Turn off' }).click();
+    await expect(page.getByRole('button', { name: 'Turn on' })).toBeVisible();
+    page.once('dialog', (d) => d.accept());
+    await page.getByRole('button', { name: 'Delete' }).click();
+    await expect(page.getByRole('link', { name: 'Automatic' })).toHaveCount(0);
+  });
+
+  test('a run can be stopped', async ({ page }) => {
+    await signIn(page, PASSWORD);
+    await page.getByRole('link', { name: 'Workflows', exact: true }).click();
+    await page.getByRole('link', { name: 'Check a salary' }).click();
+    await page.getByRole('button', { name: 'Run', exact: true }).click();
+    await page.getByRole('button', { name: 'Stop run' }).click();
+    await expect(page.locator('main header').getByText('Stopped')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Approve' })).toHaveCount(0);
+  });
+
   test('unsaved changes are protected', async ({ page, browser }) => {
     const other = await browser.newPage();
     await signIn(other, PASSWORD);

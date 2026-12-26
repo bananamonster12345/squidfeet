@@ -61,6 +61,8 @@ services:
       DATABASE_PASSWORD_FILE: /run/squidfeet/db-password
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:${PORT:-8600}}
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      ALLOWED_PRIVATE_HOSTS: ${ALLOWED_PRIVATE_HOSTS:-}
+      KEEP_RUNS_DAYS: ${KEEP_RUNS_DAYS:-90}
     ports:
       - ${BIND_ADDRESS:-127.0.0.1}:${PORT:-8600}:8600
     volumes: [secrets:/run/squidfeet:ro]

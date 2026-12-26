@@ -22,21 +22,27 @@ use std::{
 use engine::{
     definition::{Definition, Kind},
     schedule::{Progress, advance, live_sources},
-    step::{Outcome, run},
+    step::{Outcome, has_null_character, run},
 };
 use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, PgPool};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
+use crate::{
+    http::{Delivery, Failure, Http},
+    triggers,
+};
+
 /// A step that was interrupted this often probably causes the crashes itself.
-const MAX_ATTEMPTS: i32 = 5;
+const MAX_INTERRUPTIONS: i64 = 5;
 
 #[derive(Clone)]
 pub struct Worker {
     db: PgPool,
     lease: Duration,
     wake: Arc<Notify>,
+    http: Http,
     /// For tests only: the number of checkpoints until the worker stops as if it had been killed.
     kill_after: Option<Arc<AtomicI64>>,
 }
@@ -55,8 +61,24 @@ impl From<sqlx::Error> for Stop {
 
 /// How a step ended.
 pub enum Ending {
-    Completed { output: String, data: Option<Value> },
-    Failed(String),
+    Completed {
+        output: String,
+        data: Option<Value>,
+    },
+    /// With the answer of the other side, if there was one.
+    Failed {
+        error: String,
+        response: Value,
+    },
+}
+
+impl Ending {
+    fn failed(error: impl Into<String>) -> Self {
+        Self::Failed {
+            error: error.into(),
+            response: Value::Null,
+        }
+    }
 }
 
 struct Claim {
@@ -66,22 +88,23 @@ struct Claim {
 }
 
 impl Worker {
-    pub fn new(db: PgPool, wake: Arc<Notify>) -> Self {
+    pub fn new(db: PgPool, wake: Arc<Notify>, http: Http) -> Self {
         Self {
             db,
             lease: Duration::from_secs(30),
             wake,
+            http,
             kill_after: None,
         }
     }
 
-    /// A worker that disappears at its `checkpoint`-th opportunity. Its lease ends at once.
-    pub fn doomed(db: PgPool, checkpoint: i64) -> Self {
+    /// A worker that disappears at its `checkpoint`-th opportunity. Its leases end at once.
+    pub fn doomed(db: PgPool, http: Http, checkpoint: i64) -> Self {
         let kill_after = Some(Arc::new(AtomicI64::new(checkpoint)));
         Self {
             lease: Duration::ZERO,
             kill_after,
-            ..Self::new(db, Arc::default())
+            ..Self::new(db, Arc::default(), http)
         }
     }
 
@@ -92,14 +115,17 @@ impl Worker {
         }
     }
 
+    fn checkpoint_if(&self, worked: bool) -> Result<(), Stop> {
+        if worked { self.checkpoint() } else { Ok(()) }
+    }
+
+    /// Runs queued steps. Several of these can work at the same time.
     pub async fn run_forever(self) {
         loop {
-            match self.run_one().await {
+            match self.run_step().await {
                 Ok(true) => {}
-                Ok(false) => {
-                    // The timeout finds delays that ended and leases of workers that died.
-                    let _ = tokio::time::timeout(Duration::from_millis(500), self.wake.notified()).await;
-                }
+                // The timeout is a safety net. The keeper reports everything that becomes due.
+                Ok(false) => drop(tokio::time::timeout(Duration::from_secs(5), self.wake.notified()).await),
                 Err(err) => {
                     tracing::error!(?err, "the worker could not continue, trying again");
                     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -108,12 +134,38 @@ impl Worker {
         }
     }
 
-    /// Does one piece of work. Returns false if nothing was due.
+    /// Looks after everything that depends on time: leases, delays, repetitions and schedules.
+    pub async fn keep_forever(self) {
+        loop {
+            match self.keep().await {
+                Ok(true) => {}
+                Ok(false) => tokio::time::sleep(Duration::from_millis(500)).await,
+                Err(err) => {
+                    tracing::error!(?err, "the keeper could not continue, trying again");
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            }
+        }
+    }
+
+    /// Does one piece of work of either kind. Returns false if nothing was due.
     pub async fn run_one(&self) -> Result<bool, Stop> {
+        Ok(self.keep().await? || self.run_step().await?)
+    }
+
+    async fn keep(&self) -> Result<bool, Stop> {
         self.recover().await?;
-        if self.end_delay().await? {
+        if self.end_delay().await? || self.start_scheduled().await? {
             return Ok(true);
         }
+        let due = "SELECT EXISTS (SELECT FROM step WHERE status = 'queued' AND run_at <= now())";
+        if sqlx::query_scalar(due).fetch_one(&self.db).await? {
+            self.wake.notify_waiters();
+        }
+        Ok(false)
+    }
+
+    async fn run_step(&self) -> Result<bool, Stop> {
         let Some(claim) = self.claim().await? else {
             return Ok(false);
         };
@@ -122,29 +174,44 @@ impl Worker {
         Ok(true)
     }
 
-    /// Returns steps of dead workers to the queue.
+    async fn start_scheduled(&self) -> Result<bool, Stop> {
+        let mut tx = self.db.begin().await?;
+        let started = triggers::start_scheduled(&mut tx).await?;
+        self.checkpoint_if(started)?;
+        tx.commit().await?;
+        self.checkpoint_if(started)?;
+        Ok(started)
+    }
+
+    /// Takes over the steps of dead workers.
     async fn recover(&self) -> Result<(), Stop> {
-        let lost: Vec<(Uuid, String, i32)> = sqlx::query_as(
+        // Locked rows belong to a transaction that is about to change them. Waiting could be a deadlock.
+        let lost: Vec<(Uuid, String, i32, String)> = sqlx::query_as(
             "WITH lost AS (
-               UPDATE step SET status = 'queued', run_at = now(), lease_until = NULL
-               WHERE status = 'running' AND lease_until < now()
-               RETURNING execution_id, node_id, attempt)
-             UPDATE step_attempt a SET outcome = 'interrupted', finished_at = now() FROM lost
-             WHERE (a.execution_id, a.node_id, a.attempt) = (lost.execution_id, lost.node_id, lost.attempt)
-             RETURNING a.execution_id, a.node_id, a.attempt",
+               UPDATE step SET status = CASE WHEN at_risk THEN 'uncertain' ELSE 'queued' END, at_risk = false,
+                               error = CASE WHEN at_risk THEN $1 END, run_at = now(), lease_until = NULL
+               WHERE (execution_id, node_id) IN (
+                 SELECT execution_id, node_id FROM step WHERE status = 'running' AND lease_until < now()
+                 FOR UPDATE SKIP LOCKED)
+               RETURNING execution_id, node_id, attempt, status)
+             UPDATE step_attempt a SET outcome = CASE lost.status WHEN 'queued' THEN 'interrupted' ELSE 'uncertain' END,
+                                       finished_at = now()
+             FROM lost WHERE (a.execution_id, a.node_id, a.attempt) = (lost.execution_id, lost.node_id, lost.attempt)
+             RETURNING a.execution_id, a.node_id, a.attempt, lost.status",
         )
+        .bind("The server stopped while the request was on its way. It may or may not have arrived.")
         .fetch_all(&self.db)
         .await?;
-        for (execution, node, attempt) in lost {
-            tracing::warn!(%execution, node, attempt, "a step was interrupted");
-            if attempt >= MAX_ATTEMPTS {
-                let error = format!("The step was interrupted {attempt} times, so it was stopped.");
-                let mut tx = self.db.begin().await?;
-                if lock_open_step(&mut tx, execution, &node, "queued").await? == Some(attempt) {
-                    settle(&mut tx, execution, &node, Ending::Failed(error)).await?;
-                }
-                tx.commit().await?;
+        for (execution, node, attempt, status) in lost {
+            tracing::warn!(%execution, node, attempt, status, "a step was interrupted");
+            let mut tx = self.db.begin().await?;
+            if lock_open_step(&mut tx, execution, &node, "queued").await? == Some(attempt)
+                && attempts(&mut tx, execution, &node, "interrupted").await? >= MAX_INTERRUPTIONS
+            {
+                let error = format!("The step was interrupted {MAX_INTERRUPTIONS} times, so it was stopped.");
+                settle(&mut tx, execution, &node, Ending::failed(error)).await?;
             }
+            tx.commit().await?;
         }
         Ok(())
     }
@@ -223,15 +290,35 @@ impl Worker {
             return Ok(());
         };
         drop(connection);
-        let Some(kind) = state.definition.node(node).map(|n| &n.kind) else {
+        let Some(step) = state.definition.node(node) else {
             return Ok(());
         };
-        let scope = state.scope(node, kind);
+        let scope = state.scope(node, &step.kind);
         // A fault in one step must not end the worker, because then no other step would run either.
-        let result = catch_unwind(AssertUnwindSafe(|| run(kind, &scope))).unwrap_or_else(|_| {
+        let result = catch_unwind(AssertUnwindSafe(|| run(&step.kind, &scope))).unwrap_or_else(|_| {
             Err("The step failed because of an error in Squidfeet itself. See the server log.".into())
         });
         self.checkpoint()?;
+
+        let result = match result {
+            Ok(Outcome::Send(request)) => {
+                let limit = Duration::from_secs(step.policy.timeout_seconds);
+                if !self.announce(&claim, limit, !request.repeatable).await? {
+                    return Ok(());
+                }
+                self.checkpoint()?;
+                let answer = self
+                    .http
+                    .send(&request, &format!("{execution}-{node}"), limit)
+                    .await;
+                self.checkpoint()?;
+                answer
+                    .map(Done::Data)
+                    .map_err(|failure| (Some(request.repeatable), failure))
+            }
+            Ok(other) => Ok(Done::Outcome(other)),
+            Err(error) => Err((None, Failure::permanent(error))),
+        };
 
         let mut tx = self.db.begin().await?;
         if lock_open_step(&mut tx, *execution, node, "running").await? != Some(*attempt) {
@@ -239,43 +326,73 @@ impl Worker {
             return Ok(());
         }
         sqlx::query(
-            "UPDATE step SET input = $3, lease_until = NULL WHERE execution_id = $1 AND node_id = $2",
+            "UPDATE step SET input = $3, lease_until = NULL, at_risk = false WHERE execution_id = $1 AND node_id = $2",
         )
         .bind(execution)
         .bind(node)
         .bind(&scope["input"])
         .execute(&mut *tx)
         .await?;
-        sqlx::query(
-            "UPDATE step_attempt SET outcome = $4, finished_at = now()
-             WHERE execution_id = $1 AND node_id = $2 AND attempt = $3",
-        )
-        .bind(execution)
-        .bind(node)
-        .bind(attempt)
-        .bind(if result.is_ok() { "completed" } else { "failed" })
-        .execute(&mut *tx)
-        .await?;
+        let main = |data| Ending::Completed {
+            output: "main".into(),
+            data: Some(data),
+        };
         match result {
-            Ok(Outcome::Done { output, data }) => {
-                settle(
-                    &mut tx,
-                    *execution,
-                    node,
-                    Ending::Completed {
-                        output: output.into(),
-                        data: Some(data),
-                    },
-                )
-                .await?;
+            Ok(done) => {
+                end_attempt(&mut tx, &claim, "completed", None).await?;
+                match done {
+                    Done::Data(data) => settle(&mut tx, *execution, node, main(data)).await?,
+                    Done::Outcome(Outcome::Done { output, data }) => {
+                        let ending = Ending::Completed {
+                            output: output.into(),
+                            data: Some(data),
+                        };
+                        settle(&mut tx, *execution, node, ending).await?;
+                    }
+                    Done::Outcome(Outcome::Sleep { duration, data }) => {
+                        wait(&mut tx, *execution, node, data, Some(duration), None).await?;
+                    }
+                    Done::Outcome(Outcome::Ask { message, data }) => {
+                        wait(&mut tx, *execution, node, data, None, Some(message)).await?;
+                    }
+                    Done::Outcome(Outcome::Send(_)) => unreachable!("requests were sent above"),
+                }
             }
-            Ok(Outcome::Sleep { duration, data }) => {
-                wait(&mut tx, *execution, node, data, Some(duration), None).await?;
+            Err((Some(false), failure)) if failure.delivery == Delivery::Unknown => {
+                end_attempt(&mut tx, &claim, "uncertain", Some(&failure.message)).await?;
+                let error = format!("{} The request may or may not have arrived.", failure.message);
+                sqlx::query("UPDATE step SET status = 'uncertain', error = $3 WHERE execution_id = $1 AND node_id = $2")
+                    .bind(execution)
+                    .bind(node)
+                    .bind(clean(&error))
+                    .execute(&mut *tx)
+                    .await?;
             }
-            Ok(Outcome::Ask { message, data }) => {
-                wait(&mut tx, *execution, node, data, None, Some(message)).await?
+            Err((repeatable, failure)) => {
+                end_attempt(&mut tx, &claim, "failed", Some(&failure.message)).await?;
+                let failures = attempts(&mut tx, *execution, node, "failed").await?;
+                if failure.can_retry(repeatable == Some(true)) && failures < i64::from(step.policy.attempts) {
+                    let pause = step.policy.pause(u32::try_from(failures).unwrap_or(u32::MAX));
+                    // The service may ask for more time, but at most one hour is given.
+                    let pause = pause.max(failure.retry_after.unwrap_or(0).min(3600));
+                    sqlx::query(
+                        "UPDATE step SET status = 'queued', run_at = now() + make_interval(secs => $3), error = $4
+                         WHERE execution_id = $1 AND node_id = $2",
+                    )
+                    .bind(execution)
+                    .bind(node)
+                    .bind(pause as f64)
+                    .bind(clean(&failure.message))
+                    .execute(&mut *tx)
+                    .await?;
+                } else {
+                    let ending = Ending::Failed {
+                        error: failure.message,
+                        response: failure.response,
+                    };
+                    settle(&mut tx, *execution, node, ending).await?;
+                }
             }
-            Err(error) => settle(&mut tx, *execution, node, Ending::Failed(error)).await?,
         }
         self.checkpoint()?;
         tx.commit().await?;
@@ -283,6 +400,70 @@ impl Worker {
         self.checkpoint()?;
         Ok(())
     }
+
+    /// Records that a request is about to be sent, and extends the lease beyond the time limit. Returns
+    /// false if the step no longer belongs to this worker, for example because the run was stopped.
+    async fn announce(&self, claim: &Claim, limit: Duration, at_risk: bool) -> Result<bool, Stop> {
+        let lease = if self.kill_after.is_some() {
+            self.lease
+        } else {
+            limit + Duration::from_secs(15)
+        };
+        let changed = sqlx::query(
+            "UPDATE step SET lease_until = now() + make_interval(secs => $4), at_risk = $5
+             WHERE execution_id = $1 AND node_id = $2 AND attempt = $3 AND status = 'running'",
+        )
+        .bind(claim.execution)
+        .bind(&claim.node)
+        .bind(claim.attempt)
+        .bind(lease.as_secs_f64())
+        .bind(at_risk)
+        .execute(&self.db)
+        .await?;
+        Ok(changed.rows_affected() == 1)
+    }
+}
+
+/// What a step produced.
+enum Done {
+    Outcome(Outcome),
+    Data(Value),
+}
+
+/// Text from other servers can contain a character that PostgreSQL refuses.
+fn clean(text: &str) -> String {
+    text.replace('\0', "")
+}
+
+async fn end_attempt(
+    db: &mut PgConnection,
+    claim: &Claim,
+    outcome: &str,
+    error: Option<&str>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE step_attempt SET outcome = $4, error = $5, finished_at = now()
+         WHERE execution_id = $1 AND node_id = $2 AND attempt = $3",
+    )
+    .bind(claim.execution)
+    .bind(&claim.node)
+    .bind(claim.attempt)
+    .bind(outcome)
+    .bind(error.map(clean))
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+async fn attempts(db: &mut PgConnection, execution: Uuid, node: &str, outcome: &str) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM step_attempt WHERE execution_id = $1 AND node_id = $2 AND outcome = $3",
+    )
+    .bind(execution)
+    .bind(node)
+    .bind(outcome)
+    .fetch_one(db)
+    .await
 }
 
 /// Everything known about a run.
@@ -290,18 +471,20 @@ struct State {
     definition: Definition,
     progress: HashMap<String, Progress>,
     outputs: Map<String, Value>,
+    /// What started the run, before the start step has passed it on.
+    trigger: Value,
 }
 
 impl State {
     /// Returns nothing if the run was deleted.
     async fn load(db: &mut PgConnection, execution: Uuid) -> sqlx::Result<Option<Self>> {
-        let definition: Option<sqlx::types::Json<Definition>> = sqlx::query_scalar(
-            "SELECT v.definition FROM execution e JOIN workflow_version v ON v.id = e.version_id WHERE e.id = $1",
+        let found: Option<(sqlx::types::Json<Definition>, Option<Value>)> = sqlx::query_as(
+            "SELECT v.definition, e.trigger_data FROM execution e JOIN workflow_version v ON v.id = e.version_id WHERE e.id = $1",
         )
         .bind(execution)
         .fetch_optional(&mut *db)
         .await?;
-        let Some(sqlx::types::Json(definition)) = definition else {
+        let Some((sqlx::types::Json(definition), trigger)) = found else {
             return Ok(None);
         };
         let steps: Vec<(String, String, Option<String>, Option<Value>)> =
@@ -313,6 +496,7 @@ impl State {
             definition,
             progress: HashMap::new(),
             outputs: Map::new(),
+            trigger: trigger.unwrap_or(Value::Null),
         };
         for (node, status, output_name, output) in steps {
             let progress = match (status.as_str(), output_name) {
@@ -341,7 +525,8 @@ impl State {
                 .into(),
             _ => sources.first().map_or(Value::Null, |id| output(id)),
         };
-        let trigger = self.definition.trigger().map_or(Value::Null, |n| output(&n.id));
+        let start = self.definition.trigger().and_then(|n| self.outputs.get(&n.id));
+        let trigger = start.unwrap_or(&self.trigger).clone();
         Map::from_iter([
             ("input".into(), input),
             ("trigger".into(), trigger),
@@ -401,29 +586,46 @@ async fn wait(
 pub async fn settle(db: &mut PgConnection, execution: Uuid, node: &str, ending: Ending) -> sqlx::Result<()> {
     let (output, data) = match ending {
         Ending::Completed { output, data } => (output, data),
-        Ending::Failed(error) => {
-            sqlx::query(
-                "UPDATE step SET status = 'failed', error = $3, finished_at = now(), lease_until = NULL
-                 WHERE execution_id = $1 AND node_id = $2",
+        Ending::Failed { error, response } => {
+            let error = clean(&error);
+            let input: Option<Value> = sqlx::query_scalar(
+                "UPDATE step SET error = $3 WHERE execution_id = $1 AND node_id = $2 RETURNING input",
             )
             .bind(execution)
             .bind(node)
-            .bind(error)
-            .execute(&mut *db)
+            .bind(&error)
+            .fetch_one(&mut *db)
             .await?;
-            sqlx::query(
-                "UPDATE step SET status = 'cancelled', finished_at = now(), lease_until = NULL
-                 WHERE execution_id = $1 AND status IN ('queued', 'running', 'waiting')",
-            )
-            .bind(execution)
-            .execute(&mut *db)
-            .await?;
-            return finish(db, execution, "failed").await;
+            let Some(state) = State::load(db, execution).await? else {
+                return Ok(());
+            };
+            if state.definition.node(node).is_some_and(|n| n.has_output("error")) {
+                let response = if has_null_character(&response) {
+                    Value::Null
+                } else {
+                    response
+                };
+                (
+                    "error".into(),
+                    Some(json!({ "error": error, "input": input, "response": response })),
+                )
+            } else {
+                sqlx::query(
+                    "UPDATE step SET status = 'failed', finished_at = now(), lease_until = NULL
+                     WHERE execution_id = $1 AND node_id = $2",
+                )
+                .bind(execution)
+                .bind(node)
+                .execute(&mut *db)
+                .await?;
+                return finish(db, execution, "failed").await;
+            }
         }
     };
     // A waiting step has already stored its data.
     sqlx::query(
         "UPDATE step SET status = 'succeeded', output_name = $3, output = coalesce($4, output), finished_at = now(),
+                         error = CASE WHEN $3 = 'error' THEN error END,
                          lease_until = NULL
          WHERE execution_id = $1 AND node_id = $2",
     )
@@ -461,7 +663,21 @@ pub async fn settle(db: &mut PgConnection, execution: Uuid, node: &str, ending: 
     }
 }
 
+/// Ends the run and everything in it that is still open.
 async fn finish(db: &mut PgConnection, execution: Uuid, status: &str) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE step SET status = 'cancelled', finished_at = now(), lease_until = NULL, at_risk = false
+         WHERE execution_id = $1 AND status IN ('queued', 'running', 'waiting', 'uncertain')",
+    )
+    .bind(execution)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query(
+        "UPDATE step_attempt SET outcome = 'cancelled', finished_at = now() WHERE execution_id = $1 AND outcome IS NULL",
+    )
+    .bind(execution)
+    .execute(&mut *db)
+    .await?;
     sqlx::query("UPDATE execution SET status = $2, finished_at = now() WHERE id = $1")
         .bind(execution)
         .bind(status)
@@ -470,40 +686,89 @@ async fn finish(db: &mut PgConnection, execution: Uuid, status: &str) -> sqlx::R
     Ok(())
 }
 
-/// Freezes the definition if it changed since the last run, and queues the start step.
-pub async fn start(db: &mut PgConnection, workflow: Uuid, definition: &Definition) -> sqlx::Result<Uuid> {
-    let definition_json = json!(definition);
+/// Stops a run. Returns false if it has already ended. A request that is on its way cannot be called back.
+pub async fn cancel(db: &mut PgConnection, execution: Uuid) -> sqlx::Result<bool> {
+    let open = sqlx::query("SELECT 1 FROM execution WHERE id = $1 AND status = 'running' FOR UPDATE")
+        .bind(execution)
+        .fetch_optional(&mut *db)
+        .await?
+        .is_some();
+    if open {
+        finish(db, execution, "cancelled").await?;
+    }
+    Ok(open)
+}
+
+/// Freezes the definition, unless it is the same as the last version. The caller holds the lock on the workflow.
+pub async fn freeze(db: &mut PgConnection, workflow: Uuid, definition: &Definition) -> sqlx::Result<Uuid> {
+    let definition = json!(definition);
     let latest: Option<(Uuid, i32, bool)> = sqlx::query_as(
         "SELECT id, number, definition = $2 FROM workflow_version WHERE workflow_id = $1 ORDER BY number DESC LIMIT 1",
     )
     .bind(workflow)
-    .bind(&definition_json)
+    .bind(&definition)
     .fetch_optional(&mut *db)
     .await?;
-    let version: Uuid = match latest {
-        Some((id, _, true)) => id,
+    match latest {
+        Some((id, _, true)) => Ok(id),
         other => sqlx::query_scalar(
             "INSERT INTO workflow_version (workflow_id, number, definition) VALUES ($1, $2, $3) RETURNING id",
         )
         .bind(workflow)
         .bind(other.map_or(1, |(_, number, _)| number + 1))
-        .bind(&definition_json)
-        .fetch_one(&mut *db)
-        .await?,
-    };
-    let execution: Uuid =
-        sqlx::query_scalar("INSERT INTO execution (workflow_id, version_id) VALUES ($1, $2) RETURNING id")
+        .bind(&definition)
+        .fetch_one(db)
+        .await,
+    }
+}
+
+/// More unfinished runs than this mean that a workflow starts faster than it ends, so no further one starts.
+pub const MAX_OPEN_RUNS: i64 = 100;
+
+/// Creates a run and queues its start step. Returns nothing if too many runs are open.
+pub async fn start(
+    db: &mut PgConnection,
+    workflow: Uuid,
+    version: Uuid,
+    trigger: &str,
+    data: Option<Value>,
+) -> sqlx::Result<Option<Uuid>> {
+    let open: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM execution WHERE workflow_id = $1 AND status = 'running'")
             .bind(workflow)
+            .fetch_one(&mut *db)
+            .await?;
+    if open >= MAX_OPEN_RUNS {
+        return Ok(None);
+    }
+    let definition: sqlx::types::Json<Definition> =
+        sqlx::query_scalar("SELECT definition FROM workflow_version WHERE id = $1")
             .bind(version)
             .fetch_one(&mut *db)
             .await?;
-    let trigger = definition.trigger().map(|n| n.id.as_str());
+    let execution: Uuid = sqlx::query_scalar(
+        "INSERT INTO execution (workflow_id, version_id, trigger, trigger_data) VALUES ($1, $2, $3, $4) RETURNING id",
+    )
+    .bind(workflow)
+    .bind(version)
+    .bind(trigger)
+    .bind(data)
+    .fetch_one(&mut *db)
+    .await?;
     sqlx::query("INSERT INTO step (execution_id, node_id, status) VALUES ($1, $2, 'queued')")
         .bind(execution)
-        .bind(trigger)
+        .bind(definition.trigger().map(|n| n.id.as_str()))
         .execute(db)
         .await?;
-    Ok(execution)
+    Ok(Some(execution))
+}
+
+pub async fn delete_old_runs(db: &PgPool, days: u32) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM execution WHERE finished_at < now() - make_interval(days => $1)")
+        .bind(i32::try_from(days).unwrap_or(i32::MAX))
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -522,11 +787,14 @@ mod tests {
                 .fetch_one(&db)
                 .await
                 .unwrap();
-        start(&mut db.acquire().await.unwrap(), workflow, &definition)
+        let mut connection = db.acquire().await.unwrap();
+        let version = freeze(&mut connection, workflow, &definition).await.unwrap();
+        start(&mut connection, workflow, version, "manual", None)
             .await
+            .unwrap()
             .unwrap();
 
-        let slow = Worker::new(db.clone(), Arc::default());
+        let slow = Worker::new(db.clone(), Arc::default(), Http::new("").unwrap());
         let claim = slow.claim().await.unwrap().unwrap();
         sqlx::query("UPDATE step SET lease_until = now() - interval '1 second'")
             .execute(&db)

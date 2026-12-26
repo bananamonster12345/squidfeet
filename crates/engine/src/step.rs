@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 
 use crate::{
-    definition::Kind,
+    definition::{Kind, Method},
     expression::{evaluate, evaluate_test},
 };
 
@@ -28,6 +28,18 @@ pub enum Outcome {
         message: String,
         data: Value,
     },
+    /// Send a request. The step then finishes through `main` or fails.
+    Send(Request),
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Request {
+    pub method: Method,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<Value>,
+    /// Whether it may be sent again when nobody knows if it arrived.
+    pub repeatable: bool,
 }
 
 /// Runs a step. `scope` holds `input`, `trigger` and `steps` for expressions.
@@ -38,6 +50,44 @@ pub fn run(kind: &Kind, scope: &Map<String, Value>) -> Result<Outcome, String> {
             output: "main",
             data: input.clone(),
         },
+        Kind::Schedule { .. } | Kind::Webhook { .. } => Outcome::Done {
+            output: "main",
+            data: scope.get("trigger").cloned().unwrap_or(Value::Null),
+        },
+        Kind::Http {
+            method,
+            url,
+            headers,
+            body,
+            repeatable,
+        } => {
+            let text = |what: &str, value: &str| match evaluate(&json!(value), scope) {
+                Ok(Value::String(text)) => Ok(text),
+                Ok(other @ (Value::Number(_) | Value::Bool(_))) => Ok(other.to_string()),
+                Ok(_) => Err(format!("The {what} is not text.")),
+                Err(e) => Err(format!("The {what} failed: {e}.")),
+            };
+            let headers = headers
+                .iter()
+                .map(|h| {
+                    Ok((
+                        h.name.trim().to_owned(),
+                        text(&format!("header {}", h.name), &h.value)?,
+                    ))
+                })
+                .collect::<Result<_, String>>()?;
+            let body = match body.trim() {
+                "" => None,
+                _ => Some(evaluate(&json!(body), scope).map_err(|e| format!("The body failed: {e}."))?),
+            };
+            Outcome::Send(Request {
+                method: *method,
+                url: text("address", url)?.trim().to_owned(),
+                headers,
+                body,
+                repeatable: *repeatable || method.is_idempotent(),
+            })
+        }
         Kind::Set { fields } => {
             let mut data = Map::new();
             for field in fields {
@@ -73,8 +123,9 @@ pub fn run(kind: &Kind, scope: &Map<String, Value>) -> Result<Outcome, String> {
             }
         }
     };
-    let (Outcome::Done { data, .. } | Outcome::Sleep { data, .. } | Outcome::Ask { data, .. }) = &outcome;
-    check_storable(data)?;
+    if let Outcome::Done { data, .. } | Outcome::Sleep { data, .. } | Outcome::Ask { data, .. } = &outcome {
+        check_storable(data)?;
+    }
     if let Outcome::Ask { message, .. } = &outcome {
         check_storable(&json!(message))?;
     }

@@ -2,7 +2,7 @@
 
 A self-hosted workflow automation platform whose every step can be inspected. The first application will be career automation for Singapore.
 
-**Status: Phase 2 of 8, first half.** You can draw a workflow, run it, approve steps, and see what each step did. The steps so far calculate, branch, wait and ask. **They cannot reach other services yet.** That is Phase 3.
+**Status:** you can draw workflows that start by themselves, on a schedule or from a webhook, call other services over HTTP, retry, and ask you before they continue. You see what each step did. **Encrypted credentials, AI access and ready-made connectors are not there yet.** See [progress](docs/progress.md).
 
 ```sh
 docker compose up -d --build --wait

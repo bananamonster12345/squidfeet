@@ -34,7 +34,7 @@ Status: accepted, 2026-12-23. Method: assets, trust boundaries, then threats wit
 | # | Threat | Control | Test | Phase |
 |---|---|---|---|---|
 | T1 | Malicious connector steals credentials | Broker injects secrets. Host allow-list. Runner has no secrets | Hostile test connector tries environment, disk, database and other hosts | 3, 4 |
-| T2 | SSRF to local services such as Docker, Ollama or router pages | Check literal IPs and resolved addresses, re-check redirects, egress proxy as the second layer | Address table from experiment C, plus rebinding and redirects | 3 |
+| T2 | SSRF to local services such as Docker, Ollama or router pages | Check literal IPs and resolved addresses at the moment of connecting, follow redirects on the same host only. Exceptions must be named in the server settings. An egress proxy as the second layer is planned | Address table from experiment C, plus rebinding and redirects | 3 |
 | T3 | Expression escape to code execution | A restricted expression language, limits, no JavaScript evaluation | Prototype and constructor payloads, slow expressions | 2 |
 | T4 | Prompt injection in a job advert or email | Fixed graph, schema-checked output, no tools in AI steps, provenance on approvals | A corpus of injection attempts. Assert that no new action appears | 6, 7 |
 | T5 | Duplicate submission after a crash | Effect classes, `uncertain` state, unique key per job and candidate | Kill the worker at each point around the action | 2, 7 |

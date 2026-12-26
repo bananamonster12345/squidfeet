@@ -17,7 +17,7 @@ pub const COOKIE: &str = "squidfeet_session";
 const ABSOLUTE: Duration = Duration::days(30);
 
 /// Only a hash is stored, so a stolen database does not contain usable session tokens.
-fn hash(token: &str) -> Vec<u8> {
+pub fn hash(token: &str) -> Vec<u8> {
     Sha256::digest(token.as_bytes()).to_vec()
 }
 

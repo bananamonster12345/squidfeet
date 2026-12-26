@@ -18,7 +18,7 @@ use crate::{
     auth,
     config::PublicAddress,
     error::{AppError, REQUEST_ID, Result},
-    system, workflows,
+    system, triggers, workflows,
 };
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -56,6 +56,7 @@ pub fn router(app: App) -> Router {
         .merge(auth::routes())
         .merge(system::routes())
         .merge(workflows::routes())
+        .merge(triggers::routes())
         .fallback(web_page)
         .method_not_allowed_fallback(async || {
             AppError::new(
@@ -76,6 +77,13 @@ async fn guard(State(app): State<App>, req: Request, next: Next) -> Response {
     let (method, path) = (req.method().clone(), req.uri().path().to_owned());
     let ip = client_ip(req.extensions().get());
     let is_api = path.starts_with("/api/");
+    let is_hook = path.starts_with(triggers::HOOKS);
+    // The rest of a webhook address is a secret, so it must not reach the log.
+    let logged = if is_hook {
+        format!("{}…", triggers::HOOKS)
+    } else {
+        path.clone()
+    };
     let span = tracing::info_span!("request", %id);
 
     let work = async {
@@ -83,9 +91,9 @@ async fn guard(State(app): State<App>, req: Request, next: Next) -> Response {
             Ok(()) => next.run(req).await,
             Err(refused) => refused.into_response(),
         };
-        add_headers(response.headers_mut(), is_api, app.public.secure);
+        add_headers(response.headers_mut(), is_api || is_hook, app.public.secure);
         let ms = start.elapsed().as_secs_f64() * 1000.0;
-        tracing::info!(%method, path, status = response.status().as_u16(), ms, ip, "request");
+        tracing::info!(%method, path = logged, status = response.status().as_u16(), ms, ip, "request");
         response
     };
     REQUEST_ID.scope(id, work).instrument(span).await
@@ -103,7 +111,11 @@ fn check_address(public: &PublicAddress, method: &Method, path: &str, headers: &
         ));
     }
     // Every state change must come from our own pages. A missing Origin is refused, not trusted.
-    if !matches!(*method, Method::GET | Method::HEAD) && !public.origins.contains(value(header::ORIGIN)) {
+    // Webhooks come from other servers, and their secret address replaces this check.
+    if !path.starts_with(triggers::HOOKS)
+        && !matches!(*method, Method::GET | Method::HEAD)
+        && !public.origins.contains(value(header::ORIGIN))
+    {
         return Err(AppError::new(
             StatusCode::FORBIDDEN,
             "wrong_origin",

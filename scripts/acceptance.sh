@@ -6,6 +6,8 @@ cd "$(dirname "$0")/.."
 
 export COMPOSE_PROJECT_NAME=squidfeet-acceptance PORT="${ACCEPTANCE_PORT:-8650}"
 export E2E_URL="http://localhost:$PORT" BACKUP_DIR
+# HTTP steps may reach the app container, but not the database next to it.
+export ALLOWED_PRIVATE_HOSTS=app E2E_ALLOWED=http://app:8600 E2E_BLOCKED=http://db:5432
 BACKUP_DIR=$(mktemp -d)
 compose() { docker compose --profile tools "$@"; }
 trap 'compose down -v --remove-orphans >/dev/null 2>&1; rm -rf "$BACKUP_DIR"' EXIT

@@ -15,7 +15,12 @@ pub enum Action {
     PasswordChanged,
     WorkflowCreated,
     WorkflowDeleted,
+    WorkflowTurnedOn,
+    WorkflowTurnedOff,
+    WebhookAddressChanged,
     RunStarted,
+    RunStopped,
+    UncertainStepDecided,
     ApprovalDecided,
 }
 
@@ -32,6 +37,11 @@ impl Action {
             Self::PasswordChanged => "password.changed",
             Self::WorkflowCreated => "workflow.created",
             Self::WorkflowDeleted => "workflow.deleted",
+            Self::WorkflowTurnedOn => "workflow.turned_on",
+            Self::WorkflowTurnedOff => "workflow.turned_off",
+            Self::WebhookAddressChanged => "webhook.address_changed",
+            Self::RunStopped => "run.stopped",
+            Self::UncertainStepDecided => "step.uncertain_decided",
             Self::RunStarted => "run.started",
             Self::ApprovalDecided => "approval.decided",
         }

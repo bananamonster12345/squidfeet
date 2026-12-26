@@ -5,8 +5,8 @@
 | 0. Research and architecture | Complete, accepted 2026-12-23 | [Research](research-report.md), [decisions](decisions/) |
 | 1. Foundation | Complete, merged 2026-12-24 | Tests below, `scripts/acceptance.sh` |
 | 2. Workflow engine, part 1: draw and run | Built, in review | Tests below |
-| 2. Workflow engine, part 2: control | Not started | None |
-| 3 to 8 | Not started | None |
+| Automation: schedules, webhooks, HTTP step, retries, error path, stop | Built, in review | Tests below |
+| Rest of phase 2, and 3 to 8 | Not started | [New order](development-roadmap.md) |
 
 ## Phase 1 acceptance
 
@@ -31,8 +31,19 @@
 
 Measured on 2026-12-24 in the Docker installation on a small cloud machine: 5 kills during 40 runs with 4,080 steps cut off 11 attempts, and every step completed once. A step took 4.9 ms on average in a single run, including its two transactions.
 
+## Automation acceptance
+
+| Criterion | Proof |
+|---|---|
+| A crash neither loses nor repeats a scheduled run | `a_crash_neither_loses_nor_repeats_a_scheduled_run` |
+| Clock changes neither skip nor repeat a run | `cron.rs`, New York in March and November 2027 |
+| A request that must not repeat is never sent twice by itself (T5) | `a_crash_never_sends_a_request_twice` kills the worker at each of the 10 points of a run and counts what the other server received |
+| Private addresses are refused (T2) | 19 notations in `http.rs`, and in the browser test an attempt to reach the database container |
+| A flood of webhooks stops at a limit (T15) | `a_webhook_starts_the_active_version` |
+| It works with the real clock | The browser test waits for a schedule to start a run |
+
 ## Next
-Phase 2, part 2: schedules, loops, retries, timeouts, error handling, cancelling, replay from a step, import and export. T5 and T15 are finished there and in Phase 3, when steps with outside effects exist. See the [roadmap](development-roadmap.md).
+The MCP server, then encrypted credentials. See the [order](development-roadmap.md).
 
 ## Open question
 - Request written permission from MyCareersFuture?

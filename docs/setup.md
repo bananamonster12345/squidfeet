@@ -15,7 +15,7 @@ The database password is random. It is created on the first start and kept in th
 
 ## Settings
 
-Copy `.env.example` to `.env` to change the port, address, backup folder or log level. Then run `docker compose up -d`.
+Copy `.env.example` to `.env` to change the port, address, backup folder, log level, the private hosts that HTTP steps may reach, or how long runs are kept. Then run `docker compose up -d`.
 
 ### Use from another device
 
@@ -24,6 +24,9 @@ By default only this computer can connect. The app also refuses any address othe
 To allow other devices, put a reverse proxy with HTTPS in front, such as Caddy, and set `PUBLIC_URL=https://the.address.you.type`. The proxy must pass the original `Host` header. Session cookies are then marked `Secure`.
 
 If you set `BIND_ADDRESS=0.0.0.0` without HTTPS, your password crosses the network unencrypted.
+
+### Webhooks from the internet
+A webhook address starts with `PUBLIC_URL`, and the app refuses requests under any other name. A service on the internet can reach it only if your reverse proxy lets it in. If you want to expose nothing else, let the proxy pass only addresses that start with `/hooks/`.
 
 ## Forgotten password
 
