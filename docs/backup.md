@@ -32,3 +32,4 @@ docker compose up -d
 - The backup is loaded into a separate database first, and the two are swapped only if that succeeds. A damaged file changes nothing.
 - The replaced data stays in the same PostgreSQL server as `squidfeet_replaced` until the next `--replace`.
 - All sessions end. Sign in with the password from the time of the backup.
+- Access keys of AI apps are removed, because the backup may hold one that you deleted later. Create new ones under Settings.

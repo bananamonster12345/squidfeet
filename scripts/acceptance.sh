@@ -25,6 +25,7 @@ step 'The interface works'
 npx playwright test -c e2e/playwright.config.ts
 
 step 'A backup is written'
+docker compose exec db psql -U squidfeet -qc "INSERT INTO access_key (user_id, name, key_hash, level) SELECT id, 'old', 'x', 'read' FROM app_user"
 docker compose run --rm backup
 file=$(basename "$BACKUP_DIR"/*.dump)
 
@@ -40,6 +41,7 @@ docker compose exec db psql -U squidfeet -Atc 'SELECT count(*) FROM app_user' | 
 
 step 'The backup replaces existing data'
 docker compose run --rm restore "$file" --replace
+docker compose exec db psql -U squidfeet -Atc 'SELECT count(*) FROM access_key' | grep -qx 0
 
 step 'The backup restores into an empty database'
 docker compose down -v

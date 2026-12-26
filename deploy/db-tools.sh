@@ -48,6 +48,10 @@ restore() {
   pg_restore --exit-on-error --single-transaction --no-owner -d squidfeet_incoming "$file"
   # Sign-ins from the time of the backup must not become valid again.
   query -d squidfeet_incoming -c "DELETE FROM session" -c "DELETE FROM login_attempt"
+  # The same holds for access keys that were deleted since. Backups from before version 4 of the schema have none.
+  query -d squidfeet_incoming <<'SQL'
+DO $$ BEGIN IF to_regclass('access_key') IS NOT NULL THEN DELETE FROM access_key; END IF; END $$;
+SQL
   if [ "$tables" = 0 ]; then
     admin -c "DROP DATABASE squidfeet"
     admin -c "ALTER DATABASE squidfeet_incoming RENAME TO squidfeet"

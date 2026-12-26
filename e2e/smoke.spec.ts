@@ -273,6 +273,10 @@ test.describe('new install', () => {
     await page.getByRole('button', { name: 'Delete the key Test app' }).click();
     await expect(page.getByRole('list', { name: 'Access keys' })).toHaveCount(0);
     expect((await post('list_runs', {})).status()).toBe(401);
+    await page.goto(`/workflows/${id}`);
+    page.once('dialog', (d) => d.accept());
+    await page.getByRole('button', { name: 'Delete' }).click();
+    await expect(page.getByRole('link', { name: 'Built by an AI app' })).toHaveCount(0);
   });
 
   test('unsaved changes are protected', async ({ page, browser }) => {
