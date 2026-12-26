@@ -7,6 +7,9 @@ all-features = true
 # Keep in step with licence-policy.json, which covers the JavaScript packages.
 allow = ["MIT", "Apache-2.0", "ISC", "BSD-2-Clause", "BSD-3-Clause", "0BSD", "Unlicense", "BlueOak-1.0.0", "CC0-1.0", "Zlib", "Unicode-3.0"]
 unused-allowed-license = "allow"
+# The list of trusted certificate authorities. It is data from Mozilla, not code. The licence allows sharing
+# it if the licence text comes with it, which the notices file does. Reviewed 2026-12-26.
+exceptions = [{ crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] }]
 
 [licenses.private]
 ignore = false

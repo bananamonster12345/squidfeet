@@ -6,7 +6,7 @@ import { Login, Setup } from './pages/Gate.tsx';
 import { Button, Failed, Loading, Notice, StateMark } from './ui.tsx';
 
 /** Only pages that work are listed here. */
-const NAV = [['/', 'Overview'], ['/workflows', 'Workflows'], ['/runs', 'Runs'], ['/activity', 'Activity'], ['/settings', 'Settings']] as const;
+const NAV = [['/', 'Overview'], ['/workflows', 'Workflows'], ['/runs', 'Runs'], ['/credentials', 'Credentials'], ['/activity', 'Activity'], ['/settings', 'Settings']] as const;
 
 /** Always visible, like the annunciator row of a control panel. */
 function StatusBar() {

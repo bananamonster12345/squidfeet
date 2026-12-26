@@ -196,6 +196,7 @@ fn graphs() -> impl Strategy<Value = (Definition, Vec<bool>, Vec<usize>)> {
                         (_, true) => Kind::Condition { test: "true".into() },
                         (_, false) => Kind::Join {},
                     },
+                    policy: Default::default(),
                 })
                 .collect::<Vec<_>>();
             let mut edges = Vec::<Edge>::new();
@@ -289,5 +290,190 @@ proptest! {
         for id in ran.iter().filter(|id| *id != "start") {
             prop_assert!(!live_sources(&d, &progress, id).is_empty());
         }
+    }
+}
+
+fn repeat() -> Value {
+    json!({ "items": "{{ input.list }}" })
+}
+
+#[test]
+fn a_loop_divides_the_workflow_into_levels() {
+    let set = json!({ "fields": [] });
+    let d = definition(
+        json!([
+            start(),
+            ["outer", "loop", repeat()],
+            ["a", "set", set],
+            ["inner", "loop", { "items": "{{ input }}", "parallel": 5 }],
+            ["b", "set", set],
+            ["c", "set", set],
+            ["end", "set", set],
+        ]),
+        &[
+            ("start", "main", "outer"),
+            ("outer", "each", "a"),
+            ("a", "main", "inner"),
+            ("inner", "each", "b"),
+            ("inner", "main", "c"),
+            ("outer", "main", "end"),
+        ],
+    );
+    assert_eq!(messages(&d), Vec::<String>::new());
+    let level = |of: Option<&str>| {
+        let part = d.level(of);
+        let nodes: Vec<String> = part.nodes.iter().map(|n| n.id.clone()).collect();
+        (nodes.join(" "), part.edges.len(), part.ends().join(" "))
+    };
+    assert_eq!(level(None), ("start outer end".into(), 2, "end".into()));
+    assert_eq!(level(Some("outer")), ("outer a inner c".into(), 3, "c".into()));
+    assert_eq!(level(Some("inner")), ("inner b".into(), 1, "b".into()));
+}
+
+#[test]
+fn mistakes_in_loops_are_reported() {
+    let set = json!({ "fields": [] });
+    let empty = definition(
+        json!([start(), ["l", "loop", repeat()]]),
+        &[("start", "main", "l")],
+    );
+    assert!(messages(&empty)[0].starts_with("l: Connect a step to “each”"));
+
+    // A step after the loop cannot wait for a step inside it, because that one runs many times.
+    let mixed = definition(
+        json!([
+            start(),
+            ["l", "loop", repeat()],
+            ["a", "set", set],
+            ["j", "join", {}]
+        ]),
+        &[
+            ("start", "main", "l"),
+            ("l", "each", "a"),
+            ("a", "main", "j"),
+            ("l", "main", "j"),
+        ],
+    );
+    assert!(
+        messages(&mixed)[0].starts_with("j: The loop “l” repeats this step"),
+        "{:?}",
+        messages(&mixed)
+    );
+
+    let deep = definition(
+        json!([
+            start(),
+            ["l1", "loop", repeat()],
+            ["l2", "loop", repeat()],
+            ["l3", "loop", repeat()],
+            ["l4", "loop", repeat()],
+            ["a", "set", set],
+        ]),
+        &[
+            ("start", "main", "l1"),
+            ("l1", "each", "l2"),
+            ("l2", "each", "l3"),
+            ("l3", "each", "l4"),
+            ("l4", "each", "a"),
+        ],
+    );
+    assert_eq!(messages(&deep), ["l4: At most 3 loops can be inside each other."]);
+
+    // A circle is reported as such, and does not hang the check.
+    let circle = definition(
+        json!([start(), ["l", "loop", repeat()], ["a", "join", {}]]),
+        &[("start", "main", "a"), ("a", "main", "l"), ("l", "each", "a")],
+    );
+    assert!(!messages(&circle).is_empty());
+
+    for (config, expected) in [
+        (json!({ "items": " " }), "Enter the list"),
+        (json!({ "items": "{{ x", "parallel": 1 }), "The list is not valid"),
+        (json!({ "items": "{{ x }}", "parallel": 0 }), "Between 1 and 20"),
+        (json!({ "items": "{{ x }}", "parallel": 21 }), "Between 1 and 20"),
+    ] {
+        let d = definition(
+            json!([start(), ["l", "loop", config], ["a", "set", set]]),
+            &[("start", "main", "l"), ("l", "each", "a")],
+        );
+        assert!(messages(&d)[0].contains(expected), "{:?}", messages(&d));
+    }
+}
+
+#[test]
+fn a_loop_needs_a_list_of_limited_length() {
+    let scope = |list: Value| json!({ "input": { "list": list } }).as_object().unwrap().clone();
+    let kind: Kind = serde_json::from_value(json!({ "type": "loop", "config": repeat() })).unwrap();
+    assert_eq!(
+        run(&kind, &scope(json!([1, "b", null]))),
+        Ok(Outcome::Repeat(vec![json!(1), json!("b"), Value::Null]))
+    );
+    assert_eq!(run(&kind, &scope(json!([]))), Ok(Outcome::Repeat(vec![])));
+    assert!(
+        run(&kind, &scope(json!("text")))
+            .unwrap_err()
+            .contains("not a list")
+    );
+    assert!(
+        run(&kind, &scope(json!(vec![1; 1001])))
+            .unwrap_err()
+            .contains("at most 1000")
+    );
+}
+
+/// Random trees with loops inside loops. A tree has no joins, so nothing outside leads into a loop.
+fn trees() -> impl Strategy<Value = Definition> {
+    prop::collection::vec(
+        (any::<bool>(), any::<prop::sample::Index>(), any::<bool>()),
+        1..20,
+    )
+    .prop_map(|picks| {
+        let mut nodes = vec![start()];
+        let mut edges = Vec::new();
+        for (i, (is_loop, from, each)) in picks.into_iter().enumerate() {
+            let source = &nodes[from.index(nodes.len())];
+            let output = if source[1] == "loop" && each {
+                "each"
+            } else {
+                "main"
+            };
+            edges.push((source[0].as_str().unwrap().to_owned(), output, format!("n{i}")));
+            nodes.push(if is_loop {
+                json!([format!("n{i}"), "loop", repeat()])
+            } else {
+                json!([format!("n{i}"), "set", { "fields": [] }])
+            });
+        }
+        let edges: Vec<_> = edges
+            .iter()
+            .map(|(f, o, t)| (f.as_str(), *o, t.as_str()))
+            .collect();
+        definition(json!(nodes), &edges)
+    })
+}
+
+proptest! {
+    /// Each step belongs to exactly one level, and each level runs to its end by itself.
+    #[test]
+    fn levels_share_no_step_and_lose_none(d in trees()) {
+        let mut seen = HashSet::new();
+        let loops = d.nodes.iter().filter(|n| matches!(n.kind, Kind::Loop { .. })).map(|n| Some(n.id.as_str()));
+        for of in std::iter::once(None).chain(loops) {
+            let part = d.level(of);
+            let first = of.unwrap_or("start");
+            let output = |id: &str| if of == Some(id) { "each" } else { "main" };
+            let mut progress = HashMap::from([(first.to_owned(), Progress::Done(output(first).into()))]);
+            loop {
+                let next = advance(&part, &progress);
+                prop_assert!(next.skipped.is_empty());
+                if next.ready.is_empty() { break; }
+                progress.extend(next.ready.into_iter().map(|id| (id, Progress::Done("main".into()))));
+            }
+            prop_assert_eq!(progress.len(), part.nodes.len());
+            for node in part.nodes.iter().filter(|n| of != Some(n.id.as_str())) {
+                prop_assert!(seen.insert(node.id.clone()));
+            }
+        }
+        prop_assert_eq!(seen.len(), d.nodes.len());
     }
 }

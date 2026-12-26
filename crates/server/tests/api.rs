@@ -76,7 +76,7 @@ async fn secrets_are_stored_as_hashes(db: PgPool) {
     );
     let token = cookie.split_once('=').unwrap().1;
     let stored = c
-        .text("SELECT string_agg(s::text || convert_from(token_hash, 'LATIN1'), ' ') FROM session s")
+        .text("SELECT string_agg(s::text || encode(token_hash, 'escape'), ' ') FROM session s")
         .await;
     assert!(!stored.contains(token));
 }

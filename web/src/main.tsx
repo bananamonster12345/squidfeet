@@ -8,6 +8,7 @@ import { createRootRoute, createRoute, createRouter, lazyRouteComponent, Link, t
 import { createRoot } from 'react-dom/client';
 import { ApiError } from './api.ts';
 import { Activity } from './pages/Activity.tsx';
+import { Credentials } from './pages/Credentials.tsx';
 import { Overview } from './pages/Overview.tsx';
 import { Runs } from './pages/Runs.tsx';
 import { Settings } from './pages/Settings.tsx';
@@ -37,7 +38,7 @@ const Editor = lazyRouteComponent(() => import('./pages/Editor.tsx'), 'Editor');
 const RunView = lazyRouteComponent(() => import('./pages/Run.tsx'), 'RunView');
 const router = createRouter({ routeTree: root.addChildren([
   page('/', Overview), page('/workflows', Workflows), page('/workflows/$id', Editor), page('/runs', Runs), page('/runs/$id', RunView),
-  page('/activity', Activity), page('/settings', Settings),
+  page('/credentials', Credentials), page('/activity', Activity), page('/settings', Settings),
 ]) });
 
 createRoot(document.getElementById('root')!).render(

@@ -13,9 +13,22 @@ const LABELS: Record<string, string> = {
   'account.updated': 'Name changed',
   'password.changed': 'Password changed',
   'workflow.created': 'Workflow created',
+  'workflow.changed': 'Workflow changed',
   'workflow.deleted': 'Workflow deleted',
+  'workflow.turned_on': 'Workflow turned on',
+  'workflow.turned_off': 'Workflow turned off',
+  'webhook.address_changed': 'Webhook address changed',
+  'run.stopped': 'Run stopped',
+  'step.uncertain_decided': 'Unclear request decided',
   'run.started': 'Run started',
   'approval.decided': 'Approval decided',
+  'access_key.created': 'Access key created',
+  'access_key.deleted': 'Access key deleted',
+  'credential.created': 'Credential stored',
+  'credential.changed': 'Credential replaced',
+  'credential.deleted': 'Credential deleted',
+  'credential.allowed': 'Workflow allowed to use a credential',
+  'credential.disallowed': 'Workflow no longer allowed to use a credential',
   'backup.created': 'Backup created',
   'backup.restored': 'Backup restored',
 };
@@ -31,7 +44,7 @@ export const useAudit = () =>
 
 function detail(e: AuditEvent) {
   const d = e.detail;
-  return [d.username && `as “${d.username}”`, d.displayName && `to “${d.displayName}”`, d.file, d.name && `“${d.name}”`, d.decision, d.via && `with the ${d.via}`, d.otherSessionsEnded ? `${d.otherSessionsEnded} other sessions ended` : null]
+  return [d.username && `as “${d.username}”`, d.displayName && `to “${d.displayName}”`, d.file, d.name && `“${d.name}”`, d.workflowName && `in “${d.workflowName}”`, d.decision, d.key && `by the AI app “${d.key}”`, d.via && `with the ${d.via}`, d.otherSessionsEnded ? `${d.otherSessionsEnded} other sessions ended` : null]
     .filter(Boolean)
     .join(', ');
 }

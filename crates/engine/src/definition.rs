@@ -1,11 +1,13 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
-use crate::expression;
+use crate::{cron, expression};
 
-pub const MAX_NODES: usize = 200;
+pub const MAX_PARALLEL: u32 = 20;
+const MAX_LOOP_DEPTH: usize = 3;
+const MAX_NODES: usize = 200;
 pub const MAX_DELAY_SECONDS: u64 = 30 * 24 * 3600;
 
 /// A workflow as drawn on the canvas. It may be incomplete: [`Definition::problems`] says what is missing.
@@ -47,6 +49,65 @@ pub struct Node {
     pub position: Position,
     #[serde(flatten)]
     pub kind: Kind,
+    #[serde(default, skip_serializing_if = "Policy::is_default")]
+    pub policy: Policy,
+}
+
+/// What happens when the step does not succeed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct Policy {
+    /// How often the step may fail before it counts as failed. 1 means that it is not repeated.
+    pub attempts: u32,
+    /// The pause before the first repetition. It doubles each time.
+    pub wait_seconds: u64,
+    pub timeout_seconds: u64,
+    pub on_error: OnError,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OnError {
+    /// The run fails.
+    Stop,
+    /// The run continues on the output `error`.
+    Continue,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            attempts: 1,
+            wait_seconds: 10,
+            timeout_seconds: 30,
+            on_error: OnError::Stop,
+        }
+    }
+}
+
+impl Policy {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The pause after the given number of failures.
+    pub fn pause(&self, failures: u32) -> u64 {
+        self.wait_seconds
+            .saturating_mul(1 << failures.saturating_sub(1).min(20))
+            .min(3600)
+    }
+
+    fn problem(&self) -> Option<&'static str> {
+        if !(1..=10).contains(&self.attempts) {
+            Some("The number of attempts must be between 1 and 10.")
+        } else if !(1..=3600).contains(&self.wait_seconds) {
+            Some("The pause must be between 1 second and 1 hour.")
+        } else if !(1..=300).contains(&self.timeout_seconds) {
+            Some("The time limit must be between 1 second and 5 minutes.")
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -61,6 +122,16 @@ pub enum Kind {
     /// The start of a run. Its output is the configured input.
     Manual {
         input: Value,
+    },
+    /// Starts a run at the times of a cron pattern. Its output is the time that was due.
+    Schedule {
+        cron: String,
+        timezone: String,
+    },
+    /// Starts a run for each request to a secret address. Its output is the request.
+    Webhook {
+        /// Used when a person starts the run.
+        sample: Value,
     },
     /// Builds an object from the fields.
     Set {
@@ -79,6 +150,83 @@ pub enum Kind {
     Approval {
         message: String,
     },
+    /// Sends one request to another service.
+    Http {
+        method: Method,
+        url: String,
+        #[serde(default)]
+        headers: Vec<Header>,
+        /// Text, usually JSON. Empty means that there is no body.
+        #[serde(default)]
+        body: String,
+        /// The person states that sending the request twice does no harm.
+        #[serde(default)]
+        repeatable: bool,
+        /// The ID of the credential that the request needs. The definition never holds the secret.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        credential: Option<String>,
+    },
+    /// Runs the steps after `each` once for every item of a list, and then continues on `main`.
+    Loop {
+        /// An expression that gives a list.
+        items: String,
+        /// So many items may be open at the same time.
+        #[serde(default = "one")]
+        parallel: u32,
+    },
+    /// Calls one tool of another MCP server.
+    Mcp {
+        url: String,
+        tool: String,
+        /// An object, whose texts can hold expressions.
+        #[serde(default)]
+        arguments: Map<String, Value>,
+        /// The person states that calling the tool twice does no harm.
+        #[serde(default)]
+        repeatable: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        credential: Option<String>,
+    },
+}
+
+fn one() -> u32 {
+    1
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum Method {
+    Get,
+    Head,
+    Post,
+    Put,
+    Patch,
+    Delete,
+}
+
+impl Method {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Head => "HEAD",
+            Self::Post => "POST",
+            Self::Put => "PUT",
+            Self::Patch => "PATCH",
+            Self::Delete => "DELETE",
+        }
+    }
+
+    /// HTTP defines that repeating these has the same effect as sending them once (RFC 9110, section 9.2.2).
+    pub fn is_idempotent(self) -> bool {
+        !matches!(self, Self::Post | Self::Patch)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Header {
+    pub name: String,
+    pub value: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -109,17 +257,80 @@ impl Kind {
         match self {
             Self::Condition { .. } => &["true", "false"],
             Self::Approval { .. } => &["approved", "rejected"],
-            Self::Manual { .. } | Self::Set { .. } | Self::Join {} | Self::Delay { .. } => &["main"],
+            Self::Loop { .. } => &["each", "main"],
+            _ => &["main"],
         }
     }
 
     pub fn is_trigger(&self) -> bool {
-        matches!(self, Self::Manual { .. })
+        matches!(
+            self,
+            Self::Manual { .. } | Self::Schedule { .. } | Self::Webhook { .. }
+        )
+    }
+
+    /// Whether the step talks to another service, so that a second attempt can end differently.
+    pub fn sends(&self) -> bool {
+        matches!(self, Self::Http { .. } | Self::Mcp { .. })
+    }
+
+    pub fn credential_mut(&mut self) -> Option<&mut String> {
+        match self {
+            Self::Http { credential, .. } | Self::Mcp { credential, .. } => credential.as_mut(),
+            _ => None,
+        }
+    }
+
+    pub fn credential(&self) -> Option<&str> {
+        match self {
+            Self::Http { credential, .. } | Self::Mcp { credential, .. } => credential.as_deref(),
+            _ => None,
+        }
     }
 
     fn problem(&self) -> Option<String> {
         match self {
-            Self::Manual { .. } | Self::Join {} => None,
+            Self::Manual { .. } | Self::Webhook { .. } | Self::Join {} => None,
+            Self::Schedule { cron, timezone } => cron::check(cron, timezone).err(),
+            Self::Http {
+                url, headers, body, ..
+            } => {
+                if url.trim().is_empty() {
+                    return Some("Enter an address.".into());
+                }
+                if headers.iter().any(|h| h.name.trim().is_empty()) {
+                    return Some("A header has no name.".into());
+                }
+                let parts = [("address", url), ("body", body)].into_iter();
+                parts
+                    .chain(headers.iter().map(|h| (h.name.as_str(), &h.value)))
+                    .find_map(|(what, text)| {
+                        let error = expression::check(&Value::from(text.as_str())).err()?;
+                        Some(format!("The {what} is not valid: {error}"))
+                    })
+            }
+            Self::Loop { items, .. } if items.trim().is_empty() => {
+                Some("Enter the list to go through, such as {{ input.jobs }}.".into())
+            }
+            Self::Loop { parallel, .. } if !(1..=MAX_PARALLEL).contains(parallel) => Some(format!(
+                "Between 1 and {MAX_PARALLEL} items can run at the same time."
+            )),
+            Self::Loop { items, .. } => expression::check(&Value::from(items.as_str()))
+                .err()
+                .map(|e| format!("The list is not valid: {e}")),
+            Self::Mcp { url, .. } if url.trim().is_empty() => {
+                Some("Enter the address of the MCP server.".into())
+            }
+            Self::Mcp { tool, .. } if tool.trim().is_empty() => Some("Choose a tool.".into()),
+            Self::Mcp { url, arguments, .. } => {
+                if let Err(e) = expression::check(&Value::from(url.as_str())) {
+                    return Some(format!("The address is not valid: {e}"));
+                }
+                arguments.iter().find_map(|(name, value)| {
+                    let error = expression::check(value).err()?;
+                    Some(format!("The argument “{name}” is not valid: {error}"))
+                })
+            }
             Self::Set { fields } => {
                 let mut names = HashSet::new();
                 fields.iter().find_map(|f| {
@@ -152,6 +363,12 @@ impl Kind {
     }
 }
 
+impl Node {
+    pub fn has_output(&self, name: &str) -> bool {
+        self.kind.outputs().contains(&name) || (name == "error" && self.policy.on_error == OnError::Continue)
+    }
+}
+
 fn valid_id(id: &str) -> bool {
     id.len() <= 64
         && id.starts_with(|c: char| c.is_ascii_lowercase())
@@ -171,6 +388,95 @@ impl Definition {
 
     pub fn incoming<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a Edge> {
         self.edges.iter().filter(move |e| e.to == id)
+    }
+
+    fn loops(&self) -> impl Iterator<Item = &Node> {
+        self.nodes.iter().filter(|n| matches!(n.kind, Kind::Loop { .. }))
+    }
+
+    /// The steps that a loop repeats, including those of loops inside it.
+    pub fn body(&self, id: &str) -> HashSet<&str> {
+        let mut found = HashSet::new();
+        let first = self.edges.iter().filter(|e| e.from == id && e.output == "each");
+        let mut open: Vec<&str> = first.map(|e| e.to.as_str()).collect();
+        while let Some(next) = open.pop() {
+            if found.insert(next) {
+                open.extend(
+                    self.edges
+                        .iter()
+                        .filter(|e| e.from == next)
+                        .map(|e| e.to.as_str()),
+                );
+            }
+        }
+        found
+    }
+
+    /// The part that one run goes through: the steps outside of all loops, or the steps that one loop
+    /// repeats, without those of loops inside it. The loop step then stands for the start, which gives the item.
+    pub fn level(&self, of_loop: Option<&str>) -> Self {
+        let mut inside: HashSet<&str> = match of_loop {
+            None => self.nodes.iter().map(|n| n.id.as_str()).collect(),
+            Some(id) => self.body(id),
+        };
+        let inner: Vec<&str> = self
+            .loops()
+            .map(|n| n.id.as_str())
+            .filter(|id| inside.contains(id))
+            .collect();
+        for id in inner {
+            for repeated in self.body(id) {
+                inside.remove(repeated);
+            }
+        }
+        let is_start = |id: &str| of_loop == Some(id);
+        let mut part = self.clone();
+        part.nodes
+            .retain(|n| inside.contains(n.id.as_str()) || is_start(&n.id));
+        part.edges.retain(|e| {
+            inside.contains(e.to.as_str())
+                && (inside.contains(e.from.as_str()) || (is_start(&e.from) && e.output == "each"))
+        });
+        part
+    }
+
+    /// The last steps of a part. Their output is the result of an item.
+    pub fn ends(&self) -> Vec<&str> {
+        let ids = self.nodes.iter().map(|n| n.id.as_str());
+        ids.filter(|id| !self.edges.iter().any(|e| e.from == *id))
+            .collect()
+    }
+
+    fn check_loops(&self, mut add: impl FnMut(Option<&str>, String)) {
+        for node in self.loops() {
+            let body = self.body(&node.id);
+            if body.is_empty() {
+                add(
+                    Some(&node.id),
+                    "Connect a step to “each”. It runs once for every item.".into(),
+                );
+            }
+            for edge in self.edges.iter().filter(|e| body.contains(e.to.as_str())) {
+                let from_loop = edge.from == node.id && edge.output == "each";
+                if !from_loop && !body.contains(edge.from.as_str()) {
+                    let message = format!(
+                        "The loop “{}” repeats this step, so nothing outside of the loop can lead to it.",
+                        node.name
+                    );
+                    add(Some(&edge.to), message);
+                }
+            }
+            let around = self
+                .loops()
+                .filter(|l| self.body(&l.id).contains(node.id.as_str()))
+                .count();
+            if around >= MAX_LOOP_DEPTH {
+                add(
+                    Some(&node.id),
+                    format!("At most {MAX_LOOP_DEPTH} loops can be inside each other."),
+                );
+            }
+        }
     }
 
     /// An empty list means that the workflow can run.
@@ -217,7 +523,7 @@ impl Definition {
                 );
                 continue;
             };
-            if !from.kind.outputs().contains(&edge.output.as_str()) {
+            if !from.has_output(&edge.output) {
                 add(
                     Some(&edge.from),
                     format!("The step has no output named “{}”.", edge.output),
@@ -229,10 +535,25 @@ impl Definition {
         }
 
         let cyclic = self.on_cycles();
+        if cyclic.is_empty() {
+            self.check_loops(&mut add);
+        }
         for node in &self.nodes {
             let id = Some(node.id.as_str());
             if let Some(problem) = node.kind.problem() {
                 add(id, problem);
+            }
+            if let Some(problem) = node.policy.problem() {
+                add(id, problem.into());
+            }
+            if node.policy.attempts > 1 && !node.kind.sends() {
+                add(
+                    id,
+                    "This step gives the same result each time, so repeating it cannot help.".into(),
+                );
+            }
+            if node.policy.on_error == OnError::Continue && node.kind.is_trigger() {
+                add(id, "A start step cannot fail, so it has no error path.".into());
             }
             let incoming = self.incoming(&node.id).count();
             if node.kind.is_trigger() {

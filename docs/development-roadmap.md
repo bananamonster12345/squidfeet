@@ -4,6 +4,20 @@ Status: accepted, 2026-12-23. Each phase ends deployable and adds a vertical sli
 
 **Definition of done for every phase:** acceptance criteria demonstrated on a clean `docker compose up`, tests green in CI, documents and `progress.md` updated, no control in the interface that does nothing. A page appears in the navigation only when it works.
 
+## Order since 2026-12-26
+
+The goal is a platform that runs automations by itself and speaks MCP. The steps below come first, and the phases further down keep describing their content and tests.
+
+1. Schedules, webhooks, HTTP step, retries, timeouts, error path, stopping a run.
+2. MCP server: AI apps can list, build, run and inspect workflows.
+3. Encrypted credentials for HTTP steps, with redaction. OAuth2 stays in Phase 3.
+4. MCP client step: workflows use the tools of other MCP servers.
+5. Loops, replay, import and export.
+
+All five are built and in review.
+
+Then the remaining parts of Phases 3 and 4, and the career application.
+
 ## Changes to the original order
 
 1. **Credential encryption, SSRF checks and redaction move from Phase 4 to Phase 3.** The first real API call needs them, and secrets written to traces cannot reliably be removed later.

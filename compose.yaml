@@ -16,19 +16,21 @@ x-db-tools: &db-tools
     - secrets:/run/squidfeet:ro
 
 services:
-  # Creates a random database password on the first start.
+  # Creates the random database password and the master key for credentials on the first start.
   init:
     image: *postgres
     entrypoint: [sh, -c]
     command:
       - |
-        [ -s /run/squidfeet/db-password ] && exit 0
         umask 077
-        head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > /run/squidfeet/new
-        # Readable by the unprivileged users of the two containers that mount this volume.
-        chmod 444 /run/squidfeet/new && mv /run/squidfeet/new /run/squidfeet/db-password
+        for file in /run/squidfeet/db-password /run/squidfeet-master/master-key; do
+          [ -s "$$file" ] && continue
+          head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$$file.new"
+          # Readable by the unprivileged users of the containers that mount the volume.
+          chmod 444 "$$file.new" && mv "$$file.new" "$$file"
+        done
     network_mode: none
-    volumes: [secrets:/run/squidfeet]
+    volumes: [secrets:/run/squidfeet, master-key:/run/squidfeet-master]
 
   db:
     image: *postgres
@@ -59,11 +61,14 @@ services:
     environment:
       DATABASE_HOST: db
       DATABASE_PASSWORD_FILE: /run/squidfeet/db-password
+      MASTER_KEY_FILE: /run/squidfeet-master/master-key
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:${PORT:-8600}}
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      ALLOWED_PRIVATE_HOSTS: ${ALLOWED_PRIVATE_HOSTS:-}
+      KEEP_RUNS_DAYS: ${KEEP_RUNS_DAYS:-90}
     ports:
       - ${BIND_ADDRESS:-127.0.0.1}:${PORT:-8600}:8600
-    volumes: [secrets:/run/squidfeet:ro]
+    volumes: [secrets:/run/squidfeet:ro, master-key:/run/squidfeet-master:ro]
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -76,6 +81,18 @@ services:
     <<: *db-tools
     entrypoint: [sh, /db-tools.sh, restore]
 
+  # Reads a master key from the standard input. The one that it replaces is kept beside it.
+  restore-master-key:
+    image: *postgres
+    profiles: [tools]
+    network_mode: none
+    entrypoint: [sh, /restore-master-key.sh]
+    volumes:
+      - ./deploy/restore-master-key.sh:/restore-master-key.sh:ro
+      - master-key:/run/squidfeet-master
+
 volumes:
   data:
   secrets:
+  # Apart from the others, so that neither the database nor a backup container can read the key.
+  master-key:

@@ -49,10 +49,11 @@ const STATUS: Record<RunStatus | StepStatus, readonly [string, string, string]> 
   queued: ['○', 'text-dim', 'Queued'],
   running: ['◐', 'text-accent', 'Running'],
   waiting: ['▲', 'text-warning', 'Waiting'],
+  uncertain: ['?', 'text-warning', 'Unclear'],
   succeeded: ['●', 'text-ok', 'Done'],
   failed: ['■', 'text-error', 'Failed'],
   skipped: ['–', 'text-dim', 'Not taken'],
-  cancelled: ['×', 'text-dim', 'Cancelled'],
+  cancelled: ['×', 'text-dim', 'Stopped'],
 };
 
 export function StatusMark({ status }: { status: RunStatus | StepStatus }) {

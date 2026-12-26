@@ -2,7 +2,7 @@
 
 A self-hosted workflow automation platform whose every step can be inspected. The first application will be career automation for Singapore.
 
-**Status: Phase 2 of 8, first half.** You can draw a workflow, run it, approve steps, and see what each step did. The steps so far calculate, branch, wait and ask. **They cannot reach other services yet.** That is Phase 3.
+**Status:** you can draw workflows that start by themselves, on a schedule or from a webhook, call other services over HTTP and the tools of other MCP servers, with encrypted credentials, go through lists, retry, and ask you before they continue. You see what each step did, and can run it again from any step. Claude and other AI apps can build and run workflows through the [MCP server](docs/mcp.md). **Ready-made connectors and OAuth logins are not there yet.** See [progress](docs/progress.md).
 
 ```sh
 docker compose up -d --build --wait
@@ -13,6 +13,7 @@ Then open http://localhost:8600. [Setup](docs/setup.md) covers settings, updates
 
 ## Documents
 - [How the engine runs a workflow, and all step types](docs/engine.md)
+- [Use Squidfeet from Claude and other AI apps](docs/mcp.md)
 - [Progress](docs/progress.md) and [roadmap](docs/development-roadmap.md)
 - [Architecture](docs/architecture.md), [threat model](docs/threat-model.md) and [decisions](docs/decisions/)
 - [Research report](docs/research-report.md) and [licence report](docs/licence-report.md), with the experiments in [`spikes/`](spikes/README.md)

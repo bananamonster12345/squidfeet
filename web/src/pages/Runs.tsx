@@ -5,6 +5,8 @@ import { formatDate, formatSpan } from '../format.ts';
 import { Failed, Loading, Panel, StatusMark } from '../ui.tsx';
 import type { Run } from '../workflow.ts';
 
+export const STARTED = { manual: 'started by hand', schedule: 'started by schedule', webhook: 'started by webhook', mcp: 'started by an AI app', loop: 'started by a loop', replay: 'run again' };
+
 export function Runs() {
   const runs = useQuery({ queryKey: ['runs'], queryFn: () => api<Run[]>('GET', '/runs'), refetchInterval: 5000 });
   return (
@@ -21,7 +23,7 @@ export function Runs() {
             {runs.data.map((r) => (
               <li key={r.id} className="grid items-baseline gap-x-6 gap-y-1 px-5 py-3 sm:grid-cols-[6rem_1fr_12rem_5rem]">
                 <StatusMark status={r.status} />
-                <Link to="/runs/$id" params={{ id: r.id }} className="min-w-0 break-words text-accent hover:underline">{r.workflowName} <span className="text-dim">version {r.version}</span></Link>
+                <Link to="/runs/$id" params={{ id: r.id }} className="min-w-0 break-words text-accent hover:underline">{r.workflowName} <span className="text-dim">version {r.version}, {STARTED[r.trigger]}</span></Link>
                 <time dateTime={r.startedAt} className="text-dim tabular-nums">{formatDate(r.startedAt)}</time>
                 <span className="text-dim tabular-nums">{formatSpan(r.startedAt, r.finishedAt)}</span>
               </li>
