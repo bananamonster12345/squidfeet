@@ -32,7 +32,7 @@ jobs:
           "$RUNNER_TEMP/$CARGO_DENY/cargo-deny" --locked check
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+      - run: cargo test --locked -- --include-ignored # One test uses the internet.
 
   web:
     runs-on: ubuntu-24.04

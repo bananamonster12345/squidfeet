@@ -393,6 +393,18 @@ mod tests {
         }
     }
 
+    /// Uses the internet, so it runs only with `--include-ignored`, as on GitHub.
+    #[tokio::test]
+    #[ignore = "uses the internet"]
+    async fn a_real_certificate_is_accepted() {
+        let http = Http::new("").unwrap();
+        let answer = http
+            .send(&request("https://example.com/"), "key", Duration::from_secs(20))
+            .await
+            .unwrap();
+        assert_eq!(answer["status"], 200);
+    }
+
     #[tokio::test]
     async fn private_addresses_are_refused() {
         let http = Http::new("").unwrap();
