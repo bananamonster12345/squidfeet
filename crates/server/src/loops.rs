@@ -11,7 +11,7 @@ use engine::{
     step::check_storable,
 };
 use serde_json::{Value, json};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::worker::{Ending, lock_open_step, queue, settle};
@@ -19,31 +19,32 @@ use crate::worker::{Ending, lock_open_step, queue, settle};
 /// The items of all loops in one run, so that loops inside loops cannot fill the disk.
 const MAX_ITEMS_OF_RUN: i64 = 10_000;
 
-/// Takes notice of the items of one loop that have ended. Returns false if there are none.
-pub async fn after_items(db: &mut PgConnection) -> sqlx::Result<bool> {
-    let ended: Option<(Uuid, String)> = sqlx::query_as(
+/// A loop with an item that has ended and was not noticed yet. Workers ask this before every step.
+pub async fn ended_item(db: &PgPool) -> sqlx::Result<Option<(Uuid, String)>> {
+    sqlx::query_as(
         "SELECT parent_id, parent_node FROM execution
          WHERE parent_id IS NOT NULL AND status <> 'running' AND NOT accounted ORDER BY finished_at LIMIT 1",
     )
-    .fetch_optional(&mut *db)
-    .await?;
-    let Some((execution, node)) = ended else {
-        return Ok(false);
-    };
+    .fetch_optional(db)
+    .await
+}
+
+/// Takes notice of all items of one loop that have ended.
+pub async fn after_items(db: &mut PgConnection, execution: Uuid, node: &str) -> sqlx::Result<()> {
     // The run may have ended meanwhile. The items then only need to be marked.
-    let waiting = lock_open_step(db, execution, &node, "waiting").await?;
+    let waiting = lock_open_step(db, execution, node, "waiting").await?;
     sqlx::query(
         "UPDATE execution SET accounted = true
          WHERE parent_id = $1 AND parent_node = $2 AND status <> 'running' AND NOT accounted",
     )
     .bind(execution)
-    .bind(&node)
+    .bind(node)
     .execute(&mut *db)
     .await?;
     if waiting.is_some() {
-        continue_loop(db, execution, &node).await?;
+        continue_loop(db, execution, node).await?;
     }
-    Ok(true)
+    Ok(())
 }
 
 /// Starts as many items as may be open, or ends the loop. The caller holds the locks on the run and on its

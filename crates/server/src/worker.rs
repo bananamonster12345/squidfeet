@@ -174,15 +174,16 @@ impl Worker {
     }
 
     async fn end_items(&self) -> Result<bool, Stop> {
+        let Some((execution, node)) = loops::ended_item(&self.db).await? else {
+            return Ok(false);
+        };
         let mut tx = self.db.begin().await?;
-        let ended = loops::after_items(&mut tx).await?;
-        self.checkpoint_if(ended)?;
+        loops::after_items(&mut tx, execution, &node).await?;
+        self.checkpoint()?;
         tx.commit().await?;
-        if ended {
-            self.wake.notify_waiters();
-        }
-        self.checkpoint_if(ended)?;
-        Ok(ended)
+        self.wake.notify_waiters();
+        self.checkpoint()?;
+        Ok(true)
     }
 
     async fn run_step(&self) -> Result<bool, Stop> {
