@@ -3,13 +3,15 @@ use axum::{
     http::{HeaderMap, StatusCode, header::USER_AGENT, request::Parts},
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::{
-    app::App,
+    app::{App, ClientIp},
+    audit::{self, Action},
     error::{AppError, Result},
 };
 
@@ -104,6 +106,41 @@ impl FromRequestParts<App> for CurrentUser {
         current_user(&app.db, &parts.headers)
             .await?
             .ok_or_else(|| AppError::new(StatusCode::UNAUTHORIZED, "not_signed_in", "Sign in to continue."))
+    }
+}
+
+/// Who makes a change: the signed-in user, or an AI app that uses one of their access keys.
+#[derive(Clone)]
+pub struct Actor {
+    pub user: Uuid,
+    pub ip: String,
+    /// The name of the access key.
+    pub key: Option<String>,
+}
+
+impl Actor {
+    /// Pass a transaction to record the event only if the change itself is saved.
+    pub async fn record(
+        &self,
+        db: impl PgExecutor<'_>,
+        action: Action,
+        mut detail: Value,
+    ) -> sqlx::Result<()> {
+        if let Some(key) = &self.key {
+            detail["key"] = key.as_str().into();
+        }
+        audit::record(db, action, Some(self.user), Some(&self.ip), detail).await
+    }
+}
+
+/// Only for a signed-in user. The MCP server creates its own.
+impl FromRequestParts<App> for Actor {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self> {
+        let ClientIp(ip) = ClientIp::from_request_parts(parts, app).await?;
+        let user = CurrentUser::from_request_parts(parts, app).await?.id;
+        Ok(Self { user, ip, key: None })
     }
 }
 

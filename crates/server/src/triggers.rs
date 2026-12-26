@@ -19,10 +19,10 @@ use url::form_urlencoded;
 use uuid::Uuid;
 
 use crate::{
-    app::{App, ClientIp},
-    audit::{self, Action},
+    app::App,
+    audit::Action,
     error::{AppError, Result},
-    sessions::{CurrentUser, hash, random_hex},
+    sessions::{Actor, hash, random_hex},
     worker,
     workflows::{check_runnable, not_found},
 };
@@ -82,12 +82,7 @@ pub async fn start_scheduled(db: &mut PgConnection) -> sqlx::Result<bool> {
 }
 
 /// Freezes the saved draft and lets it start by itself. Repeating this replaces the active version.
-async fn turn_on(
-    State(app): State<App>,
-    ClientIp(ip): ClientIp,
-    user: CurrentUser,
-    Path(id): Path<Uuid>,
-) -> Result<Json<Value>> {
+pub async fn turn_on(State(app): State<App>, actor: Actor, Path(id): Path<Uuid>) -> Result<Json<Value>> {
     let mut tx = app.db.begin().await?;
     let row: Option<(String, Jsonb<Definition>, bool)> =
         sqlx::query_as("SELECT name, draft, hook_hash IS NOT NULL FROM workflow WHERE id = $1 FOR UPDATE")
@@ -118,25 +113,13 @@ async fn turn_on(
         _ => None,
     };
     let detail = json!({ "workflow": id, "name": name });
-    audit::record(
-        &mut *tx,
-        Action::WorkflowTurnedOn,
-        Some(user.id),
-        Some(&ip),
-        detail,
-    )
-    .await?;
+    actor.record(&mut *tx, Action::WorkflowTurnedOn, detail).await?;
     tx.commit().await?;
     Ok(Json(json!({ "hookUrl": address })))
 }
 
 /// Runs that have started continue.
-async fn turn_off(
-    State(app): State<App>,
-    ClientIp(ip): ClientIp,
-    user: CurrentUser,
-    Path(id): Path<Uuid>,
-) -> Result<Json<Value>> {
+pub async fn turn_off(State(app): State<App>, actor: Actor, Path(id): Path<Uuid>) -> Result<Json<Value>> {
     let mut tx = app.db.begin().await?;
     let name: Option<String> = sqlx::query_scalar(
         "UPDATE workflow SET active_version_id = NULL, next_run_at = NULL WHERE id = $1 RETURNING name",
@@ -145,25 +128,13 @@ async fn turn_off(
     .fetch_optional(&mut *tx)
     .await?;
     let detail = json!({ "workflow": id, "name": name.ok_or_else(|| not_found("workflow"))? });
-    audit::record(
-        &mut *tx,
-        Action::WorkflowTurnedOff,
-        Some(user.id),
-        Some(&ip),
-        detail,
-    )
-    .await?;
+    actor.record(&mut *tx, Action::WorkflowTurnedOff, detail).await?;
     tx.commit().await?;
     Ok(Json(json!({ "ok": true })))
 }
 
 /// Replaces the webhook address. The old one stops working at once.
-async fn new_address(
-    State(app): State<App>,
-    ClientIp(ip): ClientIp,
-    user: CurrentUser,
-    Path(id): Path<Uuid>,
-) -> Result<Json<Value>> {
+async fn new_address(State(app): State<App>, actor: Actor, Path(id): Path<Uuid>) -> Result<Json<Value>> {
     let mut tx = app.db.begin().await?;
     let name: Option<String> = sqlx::query_scalar("SELECT name FROM workflow WHERE id = $1 FOR UPDATE")
         .bind(id)
@@ -171,14 +142,9 @@ async fn new_address(
         .await?;
     let detail = json!({ "workflow": id, "name": name.ok_or_else(|| not_found("workflow"))? });
     let address = set_address(&mut tx, &app, id).await?;
-    audit::record(
-        &mut *tx,
-        Action::WebhookAddressChanged,
-        Some(user.id),
-        Some(&ip),
-        detail,
-    )
-    .await?;
+    actor
+        .record(&mut *tx, Action::WebhookAddressChanged, detail)
+        .await?;
     tx.commit().await?;
     Ok(Json(json!({ "hookUrl": address })))
 }

@@ -14,6 +14,7 @@ pub enum Action {
     AccountUpdated,
     PasswordChanged,
     WorkflowCreated,
+    WorkflowChanged,
     WorkflowDeleted,
     WorkflowTurnedOn,
     WorkflowTurnedOff,
@@ -22,6 +23,8 @@ pub enum Action {
     RunStopped,
     UncertainStepDecided,
     ApprovalDecided,
+    AccessKeyCreated,
+    AccessKeyDeleted,
 }
 
 impl Action {
@@ -36,6 +39,7 @@ impl Action {
             Self::AccountUpdated => "account.updated",
             Self::PasswordChanged => "password.changed",
             Self::WorkflowCreated => "workflow.created",
+            Self::WorkflowChanged => "workflow.changed",
             Self::WorkflowDeleted => "workflow.deleted",
             Self::WorkflowTurnedOn => "workflow.turned_on",
             Self::WorkflowTurnedOff => "workflow.turned_off",
@@ -44,6 +48,8 @@ impl Action {
             Self::UncertainStepDecided => "step.uncertain_decided",
             Self::RunStarted => "run.started",
             Self::ApprovalDecided => "approval.decided",
+            Self::AccessKeyCreated => "access_key.created",
+            Self::AccessKeyDeleted => "access_key.deleted",
         }
     }
 }

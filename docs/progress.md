@@ -6,6 +6,7 @@
 | 1. Foundation | Complete, merged 2026-12-24 | Tests below, `scripts/acceptance.sh` |
 | 2. Workflow engine, part 1: draw and run | Built, in review | Tests below |
 | Automation: schedules, webhooks, HTTP step, retries, error path, stop | Built, in review | Tests below |
+| MCP server: AI apps list, build, run and inspect workflows | Built, in review | Tests below |
 | Rest of phase 2, and 3 to 8 | Not started | [New order](development-roadmap.md) |
 
 ## Phase 1 acceptance
@@ -42,8 +43,20 @@ Measured on 2026-12-24 in the Docker installation on a small cloud machine: 5 ki
 | A flood of webhooks stops at a limit (T15) | `a_webhook_starts_the_active_version` |
 | It works with the real clock | The browser test waits for a schedule to start a run |
 
+## MCP server acceptance
+
+| Criterion | Proof |
+|---|---|
+| The official MCP client builds, corrects, runs and stops a workflow, in the new and the old protocol style | `the_official_client_builds_and_runs_a_workflow` |
+| Claude Code connects | Checked by hand on 2026-12-26 with version 2.1.358: `claude mcp get` reports “Connected”, and a wrong key is reported as such |
+| A key does only what its level allows, and nothing that needs a person (T16) | `a_key_allows_only_its_level` |
+| Other websites cannot use it (T17) | `only_a_valid_key_opens_the_server` |
+| The rules of the protocol | `the_protocol_rules_are_followed` |
+| The guide for AI apps has no mistakes in its example | `the_guide_is_right` |
+| A person sees and approves what an AI app built | Browser test |
+
 ## Next
-The MCP server, then encrypted credentials. See the [order](development-roadmap.md).
+Encrypted credentials, then the MCP client step. See the [order](development-roadmap.md).
 
 ## Open question
 - Request written permission from MyCareersFuture?
@@ -53,4 +66,5 @@ The MCP server, then encrypted credentials. See the [order](development-roadmap.
 - SmartRecruiters access without a key.
 - Whether Adzuna treats a private dashboard as personal use.
 - Google "Personal" project type with a Gmail scope, end to end.
+- A conversation in which Claude builds a workflow by itself. Claude Desktop and other AI apps.
 - Automated tests on Windows and macOS, on ARM processors, and behind a reverse proxy.

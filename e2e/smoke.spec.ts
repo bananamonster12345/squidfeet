@@ -228,6 +228,53 @@ test.describe('new install', () => {
     await expect(page.getByRole('button', { name: 'Approve' })).toHaveCount(0);
   });
 
+  test('an AI app builds and runs a workflow with an access key', async ({ page, request }) => {
+    await signIn(page, PASSWORD);
+    await page.getByRole('link', { name: 'Settings' }).click();
+    await page.getByLabel('Name of the app').fill('Test app');
+    await page.getByLabel('Look, run and build').check();
+    await page.getByRole('button', { name: 'Create access key' }).click();
+    const key = await page.getByRole('status').locator('code').first().innerText();
+    expect(key).toMatch(/^sqf_[0-9a-f]{64}$/);
+    await shot(page, 'access-key');
+
+    const post = (name: string, args: object) =>
+      request.post('/mcp', { headers: { authorization: `Bearer ${key}` }, data: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } } });
+    const tool = async (name: string, args: object) => {
+      const { result } = await (await post(name, args)).json();
+      expect(result.isError, result.content[0].text).toBe(false);
+      return JSON.parse(result.content[0].text);
+    };
+    const definition = {
+      nodes: [
+        { id: 'start', name: 'Start', type: 'manual', config: { input: { city: 'Singapore' } } },
+        { id: 'greet', name: 'Greet', type: 'set', config: { fields: [{ name: 'text', value: 'Hello {{ input.city }}' }] } },
+        { id: 'ask', name: 'Ask', type: 'approval', config: { message: 'Send “{{ input.text }}”?' } },
+      ],
+      edges: [{ from: 'start', output: 'main', to: 'greet' }, { from: 'greet', output: 'main', to: 'ask' }],
+    };
+    const { id } = await tool('create_workflow', { name: 'Built by an AI app', definition });
+    const { run, steps } = await tool('run_workflow', { workflow: id });
+    expect(steps[1].output).toEqual({ text: 'Hello Singapore' });
+    expect(run.status).toBe('waiting');
+
+    // The person sees it on the canvas and decides.
+    await page.goto(`/runs/${run.id}`);
+    await expect(page.locator('main header')).toContainText('started by an AI app');
+    await shot(page, 'run-by-ai');
+    await page.getByRole('region', { name: 'Canvas' }).locator('[data-id="ask"]').click();
+    await page.getByRole('button', { name: 'Approve' }).click();
+    await expect(page.locator('main header').getByText('Done')).toBeVisible();
+    await page.getByRole('link', { name: 'Activity', exact: true }).click();
+    await expect(page.getByText('by the AI app “Test app”').first()).toBeVisible();
+
+    await page.getByRole('link', { name: 'Settings' }).click();
+    page.once('dialog', (d) => d.accept());
+    await page.getByRole('button', { name: 'Delete the key Test app' }).click();
+    await expect(page.getByRole('list', { name: 'Access keys' })).toHaveCount(0);
+    expect((await post('list_runs', {})).status()).toBe(401);
+  });
+
   test('unsaved changes are protected', async ({ page, browser }) => {
     const other = await browser.newPage();
     await signIn(other, PASSWORD);

@@ -34,7 +34,7 @@ A webhook address starts with `PUBLIC_URL`, and the app refuses requests under a
 docker compose exec app /squidfeet reset-password
 ```
 
-This prints a new random password, ends every session and clears the attempt limit.
+This prints a new random password, ends every session and clears the attempt limit. Access keys of AI apps keep working. If somebody else may have had your password, also check them under Settings.
 
 ## Update
 

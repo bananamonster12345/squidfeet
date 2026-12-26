@@ -103,6 +103,7 @@ async fn serve() -> anyhow::Result<()> {
         web_dir: config.web_dir.map(Arc::new),
         started: Instant::now(),
         wake,
+        mcp_limiter: Arc::default(),
     };
     let (mut terminate, mut interrupt) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
     axum::serve(

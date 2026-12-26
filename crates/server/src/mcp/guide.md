@@ -1,0 +1,65 @@
+# How to build a Squidfeet workflow
+
+A workflow is a graph of steps without circles. It has exactly one start step. Data flows along the connections as JSON.
+
+```json
+{
+  "nodes": [
+    { "id": "start", "name": "Every morning", "type": "schedule", "config": { "cron": "0 9 * * 1-5", "timezone": "Asia/Singapore" } },
+    { "id": "fetch", "name": "Fetch jobs", "type": "http", "config": { "method": "GET", "url": "https://example.com/jobs.json" },
+      "policy": { "attempts": 3, "waitSeconds": 10, "timeoutSeconds": 30, "onError": "continue" } },
+    { "id": "any", "name": "Any jobs?", "type": "condition", "config": { "test": "input.body.jobs | length > 0" } },
+    { "id": "report", "name": "Report", "type": "set", "config": { "fields": [
+      { "name": "count", "value": "{{ input.body.jobs | length }}" },
+      { "name": "first", "value": "{{ steps.fetch.body.jobs[0].title }}" } ] } },
+    { "id": "problem", "name": "Problem", "type": "set", "config": { "fields": [ { "name": "message", "value": "{{ input.error }}" } ] } }
+  ],
+  "edges": [
+    { "from": "start", "output": "main", "to": "fetch" },
+    { "from": "fetch", "output": "main", "to": "any" },
+    { "from": "any", "output": "true", "to": "report" },
+    { "from": "fetch", "output": "error", "to": "problem" }
+  ]
+}
+```
+
+## Steps
+
+`id` starts with a letter and uses a-z, 0-9 and _. `position` is optional: steps without one are placed automatically. Keep the positions of steps that already have one.
+
+| type | config | Gives | Outputs |
+|---|---|---|---|
+| `manual` (start) | `{"input": {…}}` | The input, or the `input` passed to `run_workflow` | `main` |
+| `schedule` (start) | `{"cron": "0 9 * * *", "timezone": "Asia/Singapore"}`, five fields, at most once a minute | `{"scheduledAt": …}` | `main` |
+| `webhook` (start) | `{"sample": {"body": {}, "query": {}, "headers": {}}}`, used for test runs | `{"body", "query", "headers"}` of the request | `main` |
+| `http` | `{"method": "GET", "url": "…", "headers": [{"name": "…", "value": "…"}], "body": "text, usually JSON", "repeatable": false}` | `{"status", "headers", "body"}`, with a JSON body already parsed. A status of 400 or more is a failure | `main` |
+| `set` | `{"fields": [{"name": "…", "value": any JSON}]}` | An object with these fields | `main` |
+| `condition` | `{"test": "input.salary >= 5000"}`, an expression without braces | Its input | `true`, `false` |
+| `join` | `{}` | An object with the result of each branch that arrived, by step ID | `main` |
+| `delay` | `{"seconds": 60}`, up to 30 days | Its input | `main` |
+| `approval` | `{"message": "…"}`: the run stops until a person approves or rejects the message and the input | Its input | `approved`, `rejected` |
+
+- Only a `join` can have several incoming connections. Any output can lead to several steps, which then run at the same time.
+- Any step except the start can have `"policy": {"onError": "continue"}`. It then also has the output `error`, which gives `{"error", "input", "response"}`. Without it, a failure ends the run.
+- `attempts` above 1 is only for `http`.
+- `repeatable: true` states that sending a POST or PATCH twice does no harm. Otherwise, if its answer is lost, the run stops until a person decides. GET, PUT and DELETE are always repeatable.
+- HTTP steps cannot reach private networks, unless the owner allowed the host.
+- There is no storage for secrets yet. Never put a password, token or key into a workflow, because everybody who can read it or its runs would see it.
+
+## Expressions
+
+Text in `set` values, `http` fields and approval messages can contain MiniJinja expressions (like Jinja2): `{{ input.name }}`.
+
+- `input` is what the previous step gave, `trigger` what the start step gave, and `steps.fetch` what the step `fetch` gave.
+- `{{ input.count + 1 }}` alone keeps its type. With other text around it, the result is text.
+- In a JSON body, write `{"name": {{ input.name | tojson }}}`. In an address, write `{{ input.query | urlencode }}`.
+- A missing name is an error. For an optional value, write `{{ input.note | default("none") }}`.
+
+## Way of working
+
+1. Call `check_workflow` until there are no problems.
+2. `create_workflow`, or `get_workflow` and then `update_workflow` with its `revision`.
+3. `run_workflow`, then look at each step with `get_run` and `get_step`.
+4. If it should start by itself, call `turn_on_workflow`. Later edits take effect only after you call it again.
+
+Use an `approval` step before anything that a person would want to check, such as sending a message to somebody.

@@ -5,7 +5,7 @@ import { formatDate, formatSpan } from '../format.ts';
 import { Failed, Loading, Panel, StatusMark } from '../ui.tsx';
 import type { Run } from '../workflow.ts';
 
-export const STARTED = { manual: 'started by hand', schedule: 'started by schedule', webhook: 'started by webhook' };
+export const STARTED = { manual: 'started by hand', schedule: 'started by schedule', webhook: 'started by webhook', mcp: 'started by an AI app' };
 
 export function Runs() {
   const runs = useQuery({ queryKey: ['runs'], queryFn: () => api<Run[]>('GET', '/runs'), refetchInterval: 5000 });

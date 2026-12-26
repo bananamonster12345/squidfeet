@@ -48,7 +48,11 @@ pub fn run(kind: &Kind, scope: &Map<String, Value>) -> Result<Outcome, String> {
     let outcome = match kind {
         Kind::Manual { input } => Outcome::Done {
             output: "main",
-            data: input.clone(),
+            // Whoever starts the run can give other data.
+            data: match scope.get("trigger") {
+                None | Some(Value::Null) => input.clone(),
+                Some(data) => data.clone(),
+            },
         },
         Kind::Schedule { .. } | Kind::Webhook { .. } => Outcome::Done {
             output: "main",

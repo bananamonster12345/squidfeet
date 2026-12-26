@@ -14,6 +14,7 @@ Status: accepted, 2026-12-23. Method: assets, trust boundaries, then threats wit
 | ID | Boundary | Rule |
 |---|---|---|
 | B1 | Browser to API | Authenticated, origin-checked |
+| B7 | AI app to MCP server | An access key with a level. The app may be misled by what it reads |
 | B2 | Internet to webhooks | Hostile until verified |
 | B3 | Broker to runner | Runner is hostile. It has no database access and no keys |
 | B4 | Platform to external network | Only through the egress proxy |
@@ -48,6 +49,8 @@ Status: accepted, 2026-12-23. Method: assets, trust boundaries, then threats wit
 | T13 | Poisoned dependency | Lockfile, install scripts off, pinned versions, scan | CI check | 1 |
 | T14 | Audit log edited | Hash chain, exported head | Edit a row and expect verification to fail | 4 |
 | T15 | Runaway workflow or AI cost | Limits on concurrency, duration, requests and tokens | Endless-loop workflow | 2, 6 |
+| T16 | Text in a run misleads an AI app that uses the MCP server | Three levels of access keys. No tool can approve, decide or delete. Each change is logged with the key. A key that can build remains powerful, see [mcp.md](mcp.md) | `a_key_allows_only_its_level` | MCP |
+| T17 | An access key is stolen, or a website uses the MCP server | Only hashes are stored, keys stay out of the log, deletion works at once. The browser login does not count, and a foreign Origin or Host is refused | `only_a_valid_key_opens_the_server` | MCP |
 
 ## Not protected against
 

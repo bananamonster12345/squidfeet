@@ -28,7 +28,7 @@ export interface WorkflowSummary { id: string; name: string; updatedAt: string; 
 
 export type RunStatus = 'running' | 'waiting' | 'succeeded' | 'failed' | 'cancelled';
 export type StepStatus = 'queued' | 'running' | 'waiting' | 'uncertain' | 'succeeded' | 'failed' | 'skipped' | 'cancelled';
-export interface Run { id: string; workflowId: string; workflowName: string; version: number; trigger: 'manual' | 'schedule' | 'webhook'; status: RunStatus; startedAt: string; finishedAt: string | null }
+export interface Run { id: string; workflowId: string; workflowName: string; version: number; trigger: 'manual' | 'schedule' | 'webhook' | 'mcp'; status: RunStatus; startedAt: string; finishedAt: string | null }
 export interface StepRow {
   nodeId: string; status: StepStatus; runAt: string | null; attempt: number; input: unknown; outputName: string | null; output: unknown;
   error: string | null; question: string | null; contentHash: string | null; decidedBy: string | null; startedAt: string | null; finishedAt: string | null;

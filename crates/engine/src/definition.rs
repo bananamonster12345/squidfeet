@@ -152,10 +152,13 @@ pub enum Kind {
     Http {
         method: Method,
         url: String,
+        #[serde(default)]
         headers: Vec<Header>,
         /// Text, usually JSON. Empty means that there is no body.
+        #[serde(default)]
         body: String,
         /// The person states that sending the request twice does no harm.
+        #[serde(default)]
         repeatable: bool,
     },
 }

@@ -4,6 +4,8 @@ pub mod auth;
 pub mod config;
 mod error;
 pub mod http;
+pub mod keys;
+pub mod mcp;
 mod password;
 pub mod sessions;
 pub mod system;
